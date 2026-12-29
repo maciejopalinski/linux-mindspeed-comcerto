@@ -151,11 +151,9 @@
 
 		gemac0: ethernet@100d0000 {
 			compatible = "mindspeed,comcerto1000-gemac";
-			/* reg[0] = EMAC wrapper + GEM core; reg[1] = ARAM window
-			 * for the descriptor rings. <<< VERIFY the ARAM range is
-			 * actually free (the stock kernel reserves parts of ARAM). */
+			/* Vendor GEMAC0 descriptor allocation: ARAM + 0x6000..0x9fff. */
 			reg = <0x100d0000 0x10000>,
-			      <0x0a00b000 0x00003000>;
+			      <0x0a006000 0x00004000>;
 			interrupt-names = "rx", "gem";
 			/* rx  = ADM batch/RX-coalescing interrupt (IRQ_EMAC0_BATCH = 23)
 			 * gem = MAC error interrupt (IRQ_EMAC0 = 6)
