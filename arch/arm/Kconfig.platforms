@@ -82,6 +82,9 @@ config ARCH_COMCERTO
 	select COMCERTO_TIMER
 	select GENERIC_CLOCKEVENTS
 	select IRQCHIP_COMCERTO
+	select SPI
+	select SPI_DESIGNWARE
+	select SPI_DW_MMIO
 	select USE_OF
 	help
 	  Support for the Mindspeed Comcerto 1000 SoC, used by the Genexis

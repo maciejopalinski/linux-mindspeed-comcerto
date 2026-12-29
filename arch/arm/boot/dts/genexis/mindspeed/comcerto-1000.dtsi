@@ -78,8 +78,11 @@
 		};
 
 		spi0: spi@10098000 {
-			compatible = "mindspeed,comcerto1000-spi";
+			compatible = "mindspeed,comcerto1000-spi", "snps,dw-apb-ssi";
 			reg = <0x10098000 0x1000>;
+			interrupts = <11>;		/* IRQ_SPI */
+			clocks = <&periph_clk>;
+			clock-names = "ssi_clk";
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
