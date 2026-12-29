@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Mindspeed Comcerto 1000 SoC (ARM1136, ARMv6) — shared SoC-level nodes.
+ *
+ * Board files (e.g. titanium-52.dts) #include this, then set memory, the
+ * console, the flash layout and board peripherals, and flip the blocks they
+ * use to "okay". Compatibles match the mainline drivers (irq-comcerto1000.c,
+ * timer-comcerto1000.c) and the mach-comcerto machine descriptor — all use
+ * the no-hyphen "comcerto1000" token, so keep that consistent.
+ */
+
+/ {
+	compatible = "mindspeed,comcerto1000";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&intc>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,arm1136";
+			reg = <0>;
+		};
+	};
+
+	/* AHB clock = 165 MHz on this board (AHB PLL 660 MHz / 4), as the
+	 * bootloader reports. Feeds the UART and the timers. The 187.5 MHz in
+	 * the vendor header was only a fallback the stock kernel overrode by
+	 * reading the PLL; use what the bootloader actually prints. */
+	periph_clk: clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <165000000>;
+	};
+
+	soc: soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* One INTC, two 32-bit banks; hwirq flat 0..63 (bank0 0..31). */
+		intc: interrupt-controller@100a0000 {
+			compatible = "mindspeed,comcerto1000-intc";
+			reg = <0x100a0000 0x200>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+		};
+
+		/* timer1 = tick (hwirq 30), timer3 = clocksource. */
+		timer@10050000 {
+			compatible = "mindspeed,comcerto1000-timer";
+			reg = <0x10050000 0x100>;
+			interrupts = <30>;		/* IRQ_TIMER1 */
+			clocks = <&periph_clk>;
+		};
+
+		uart0: serial@10090000 {
+			compatible = "ns16550a";
+			reg = <0x10090000 0x20>;
+			reg-shift = <2>;
+			reg-io-width = <4>;
+			interrupts = <41>;		/* IRQ_UART0 = bank1 bit9 */
+			clock-frequency = <165000000>;
+			status = "disabled";
+		};
+
+		/* Simple MMIO GPIO: OUTPUT +0x00, OE/dir +0x04, INPUT +0x10
+		 * (drivable by the generic bgpio helper). */
+		gpio0: gpio@10070000 {
+			compatible = "mindspeed,comcerto1000-gpio";
+			reg = <0x10070000 0x60>;
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+
+		spi0: spi@10098000 {
+			compatible = "mindspeed,comcerto1000-spi";
+			reg = <0x10098000 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c0: i2c@1009c000 {
+			compatible = "mindspeed,comcerto1000-i2c";
+			reg = <0x1009c000 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		gemac0: ethernet@100d0000 {
+			compatible = "mindspeed,comcerto1000-gemac";
+			/* reg[0] = EMAC wrapper + GEM core; reg[1] = ARAM window
+			 * for the descriptor rings. <<< VERIFY the ARAM range is
+			 * actually free (the stock kernel reserves parts of ARAM). */
+			reg = <0x100d0000 0x10000>,
+			      <0x0a00b000 0x00003000>;
+			interrupt-names = "rx", "gem";
+			/* rx  = ADM batch/RX-coalescing interrupt (IRQ_EMAC0_BATCH = 23)
+			 * gem = MAC error interrupt (IRQ_EMAC0 = 6)
+			 * Confirmed from the vendor SoC irqs.h; 53 was IRQ_CSPVED0RX
+			 * (a voice-engine line) and never fired, so RX never delivered. */
+			interrupts = <23>, <6>;
+			status = "disabled";
+		};
+
+		/* MDIO is the Cadence-GEM management block, a sub-window of the
+		 * EMAC0 region. Standalone so it probes before the gemac
+		 * datapath driver exists; the AR8328 switch talks over it. */
+		mdio0: mdio@100de000 {
+			compatible = "mindspeed,comcerto1000-mdio";
+			reg = <0x100de000 0x400>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		gemac1: ethernet@10190000 {
+			compatible = "mindspeed,comcerto1000-gemac";
+			reg = <0x10190000 0x10000>;
+			interrupts = <7>;		/* IRQ_EMAC1 */
+			status = "disabled";
+
+			mdio1: mdio@1019e000 {
+				compatible = "mindspeed,comcerto1000-mdio";
+				reg = <0x1019e000 0x400>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+			};
+		};
+
+		usb0: usb@0f000000 {
+			compatible = "generic-ehci";
+			reg = <0x0f000000 0x800000>;
+			interrupts = <5>;		/* IRQ_USB0 */
+			status = "disabled";
+		};
+	};
+};

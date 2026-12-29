@@ -1,0 +1,132 @@
+## Minimal bring-up defconfig for the Genexis / Comcerto 1000 (ARM1136, ARMv6)
+## Drop in arch/arm/configs/, then:  make comcerto1000_defconfig && make -j$(nproc) zImage dtbs
+## Goal: smallest kernel that reaches a shell. Networking/USB/etc. are OFF
+## on purpose — turn them back on as you bring up the gemac and peripherals.
+
+## --- CPU family: ARMv6 only (this is what drops the other SoCs' drivers) ---
+CONFIG_ARCH_MULTI_V6=y
+CONFIG_ARCH_COMCERTO=y
+CONFIG_AEABI=y
+
+## --- smallest zImage: XZ compressor (slower decompress, smallest image) ---
+CONFIG_KERNEL_XZ=y
+
+## --- our SoC drivers ---
+CONFIG_COMCERTO_IRQ=y
+CONFIG_COMCERTO_TIMER=y
+
+## --- boot protocol: appended DTB (U-Boot here has no bootz/fdt) ---
+CONFIG_ARM_APPENDED_DTB=y
+CONFIG_ARM_ATAG_DTB_COMPAT=y
+
+## --- console ---
+CONFIG_SERIAL_8250=y
+CONFIG_SERIAL_8250_CONSOLE=y
+CONFIG_SERIAL_OF_PLATFORM=y
+CONFIG_SERIAL_8250_NR_UARTS=1
+CONFIG_SERIAL_8250_RUNTIME_UARTS=1
+
+## --- enough userspace plumbing to run a BusyBox initramfs shell ---
+CONFIG_BLK_DEV_INITRD=y
+## initramfs vs NFS root are mutually exclusive — pick with this line:
+##   EMPTY ("")        => kernel mounts the real root from the `root=` bootarg
+##                        (this is what we want for NFS root)
+##   "/path/to/rootfs" => self-contained BusyBox shell in RAM (the old setup)
+# CONFIG_INITRAMFS_SOURCE="../../initramfs"
+CONFIG_BINFMT_ELF=y
+CONFIG_BINFMT_SCRIPT=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_TMPFS=y
+CONFIG_PROC_FS=y
+CONFIG_SYSFS=y
+CONFIG_DEBUG_FS=y
+
+## --- networking core (ping, sockets, DHCP client in BusyBox) ---
+CONFIG_NET=y
+CONFIG_PACKET=y
+CONFIG_UNIX=y
+CONFIG_INET=y
+
+## --- systemd (Debian /sbin/init) hard requirements ---
+CONFIG_CGROUPS=y
+CONFIG_FHANDLE=y
+CONFIG_INOTIFY_USER=y
+CONFIG_SIGNALFD=y
+CONFIG_TIMERFD=y
+CONFIG_EPOLL=y
+CONFIG_NAMESPACES=y
+CONFIG_NET_NS=y
+CONFIG_IPC_NS=y
+CONFIG_PID_NS=y
+CONFIG_UTS_NS=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_AUTOFS_FS=y
+
+## --- boot-time IP autoconfig + NFS root (for a disposable network rootfs) ---
+CONFIG_IP_PNP=y
+CONFIG_IP_PNP_DHCP=y
+CONFIG_IP_PNP_BOOTP=y
+CONFIG_NFS_FS=y
+CONFIG_NFS_V3=y
+CONFIG_ROOT_NFS=y
+
+## --- ethernet + PHY/MDIO layer ---
+CONFIG_NETDEVICES=y
+CONFIG_ETHERNET=y
+CONFIG_PHYLIB=y
+CONFIG_FIXED_PHY=y		# required by the DSA CPU-port fixed-link
+CONFIG_OF_MDIO=y
+
+## --- our ethernet drivers (match your Kconfig symbols!) ---
+CONFIG_COMCERTO1000_GEMAC=y
+CONFIG_MDIO_COMCERTO1000=y
+
+## --- DSA + the AR8328 switch (qca8k) ---
+# CONFIG_NET_DSA=y
+# CONFIG_NET_DSA_QCA8K=y
+# CONFIG_NET_DSA_TAG_QCA=y
+## REGMAP / PHYLINK are select-only; NET_DSA_QCA8K / NET_DSA pull them in.
+
+## --- NOR flash (MX29GL256F, 32 MB, x16, CFI) at 0x20000000 ---
+CONFIG_MTD=y
+CONFIG_MTD_BLOCK=y			# /dev/mtdblockN
+CONFIG_MTD_CFI=y
+CONFIG_MTD_CFI_AMDSTD=y			# MX29GL256F = AMD/Spansion command set
+CONFIG_MTD_CFI_INTELEXT=y		# harmless; lets CFI pick if query says Intel
+CONFIG_MTD_MAP_BANK_WIDTH_2=y		# 16-bit bus
+CONFIG_MTD_PHYSMAP=y
+CONFIG_MTD_PHYSMAP_OF=y			# the "cfi-flash" DT binding
+## fixed-partitions parser is built into MTD when OF is on
+
+## --- JFFS2 read/write filesystem on NOR ---
+CONFIG_JFFS2_FS=y
+CONFIG_JFFS2_FS_WRITEBUFFER=y		# auto, harmless on NOR
+CONFIG_JFFS2_ZLIB=y
+CONFIG_JFFS2_RTIME=y
+
+## --- keep early debug on while bringing up (tiny, worth it) ---
+CONFIG_DEBUG_LL=y
+CONFIG_DEBUG_LL_UART_8250=y
+CONFIG_DEBUG_UART_PHYS=0x10090000
+CONFIG_DEBUG_UART_VIRT=0xf0090000
+CONFIG_DEBUG_UART_8250_SHIFT=2
+CONFIG_EARLY_PRINTK=y
+CONFIG_PRINTK_TIME=y
+
+## --- strip the fat: everything below stays OFF for first boot ---
+# CONFIG_ARCH_MULTI_V7 is not set
+# CONFIG_MODULES is not set
+# CONFIG_USB_SUPPORT is not set
+# CONFIG_SOUND is not set
+# CONFIG_DRM is not set
+# CONFIG_FB is not set
+# CONFIG_WLAN is not set
+# CONFIG_MMC is not set
+# CONFIG_HWMON is not set
+# CONFIG_MEDIA_SUPPORT is not set
+# CONFIG_CRYPTO_HW is not set
+# CONFIG_SWAP is not set
+# CONFIG_SUSPEND is not set
+# CONFIG_VFP is not set

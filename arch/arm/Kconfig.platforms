@@ -74,6 +74,19 @@ config ARCH_AIROHA
 	help
 	  Support for Airoha EN7523 SoCs
 
+config ARCH_COMCERTO
+	bool "Mindspeed Comcerto 1000"
+	depends on ARCH_MULTI_V6
+	select ARM_APPENDED_DTB
+	select CPU_ARM1136R1
+	select COMCERTO_TIMER
+	select GENERIC_CLOCKEVENTS
+	select IRQCHIP_COMCERTO
+	select USE_OF
+	help
+	  Support for the Mindspeed Comcerto 1000 SoC, used by the Genexis
+	  Titanium-52 gateway.
+
 config MACH_ASM9260
 	bool "Alphascale ASM9260"
 	depends on ARCH_MULTI_V5

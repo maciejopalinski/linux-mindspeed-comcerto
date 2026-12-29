@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-2.0
+/dts-v1/;
+
+#include "mindspeed/comcerto-1000.dtsi"
+
+/ {
+	model = "Genexis Hybrid Live! Titanium-52";
+	compatible = "genexis,titanium-52", "mindspeed,comcerto1000";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		bootargs = "earlycon=uart8250,mmio32,0x10090000 console=ttyS0,115200";
+		stdout-path = "serial0:115200n8";
+	};
+
+	/* DDR base is 0x80000000; first 8 MB reserved for the 2nd core /
+	 * fast-path, so Linux RAM starts at 0x80800000, 120 MB. */
+	memory@80800000 {
+		device_type = "memory";
+		reg = <0x80800000 0x07800000>;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led-power {
+			label = "genexis:green:power";		// <<< VERIFY colour/pin
+			gpios = <&gpio0 1 0>;			// <<< VERIFY pin (0=active-high)
+			default-state = "on";
+		};
+
+		led-internet {
+			label = "genexis:green:internet";	// <<< VERIFY
+			gpios = <&gpio0 2 0>;			// <<< VERIFY pin
+		};
+		/* add wifi / phone / lan LEDs the same way */
+	};
+
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <100>;
+
+		button-0 {
+			label = "button0";			// <<< VERIFY function
+			linux,code = <0x211>;			// KEY_WPS_BUTTON <<< VERIFY
+			gpios = <&gpio0 3 1>;			// <<< VERIFY pin (1=active-low)
+		};
+
+		button-1 {
+			label = "button1";			// <<< VERIFY function
+			linux,code = <0x198>;			// KEY_RESTART <<< VERIFY
+			gpios = <&gpio0 4 1>;			// <<< VERIFY pin
+		};
+	};
+};
+
+&uart0 {
+	status = "okay";
+};
+
+/* GEMAC0 is the DSA master feeding the AR8328 switch. */
+&gemac0 {
+	phy-mode = "rgmii-id";			// <<< VERIFY rgmii vs rgmii-id
+	status = "okay";
+};
+
+&mdio0 {
+	/* The AR8328's five internal PHYs answer on this external MDIO bus at
+	 * addresses 0-4 (PHYID1 = 0x004d). The switch's register interface sits
+	 * at 0x10-0x18 on the same bus, so there's no address conflict. */
+	swphy0: ethernet-phy@0 { reg = <0>; };
+	swphy1: ethernet-phy@1 { reg = <1>; };
+	swphy2: ethernet-phy@2 { reg = <2>; };
+	swphy3: ethernet-phy@3 { reg = <3>; };
+	swphy4: ethernet-phy@4 { reg = <4>; };
+
+	/* Qualcomm Atheros AR8328N — mainline qca8k DSA driver. */
+	switch@10 {
+		compatible = "qca,qca8328";
+		reg = <0x10>;			// <<< VERIFY switch MDIO addr (0x10 typ.)
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/* CPU port is MAC port 0 (confirmed by the stock firmware's
+			 * PAD0_CTRL = 0x07a80000: RGMII_EN + RX/TX clock delays, sel 2;
+			 * PAD6_CTRL has no RGMII_EN). */
+			cpu_port: port@0 {
+				reg = <0>;
+				ethernet = <&gemac0>;
+				phy-mode = "rgmii-id";
+				/* Stock firmware programs PAD0_CTRL = 0x07a80000:
+				 * RX and TX clock-delay select both = 2. qca8k's
+				 * rgmii-id defaults are RX sel 1 / TX sel 2, which left
+				 * the gemac sampling RXD on the wrong phase (RX IRQ
+				 * stuck at 0). qca8k does ps/1000 -> sel, so 2000 ps
+				 * gives sel 2 on both, matching the working config. */
+				rx-internal-delay-ps = <2000>;
+				tx-internal-delay-ps = <2000>;
+				fixed-link {
+					speed = <1000>;
+					full-duplex;
+				};
+			};
+
+			/* user ports; each must phandle its internal PHY, because
+			 * the switch is on the SoC's external MDIO (no N:N port/PHY
+			 * mapping). AR8328: LAN port N uses internal PHY N-1. */
+			port@1 { reg = <1>; label = "lan1"; phy-handle = <&swphy0>; };
+			port@2 { reg = <2>; label = "lan2"; phy-handle = <&swphy1>; };
+			port@3 { reg = <3>; label = "lan3"; phy-handle = <&swphy2>; };
+			port@4 { reg = <4>; label = "lan4"; phy-handle = <&swphy3>; };
+			port@5 { reg = <5>; label = "lan5"; phy-handle = <&swphy4>; };
+		};
+	};
+};
+
+&spi0 {
+	status = "okay";
+
+	/* Silicon Labs Si32260/61 dual ProSLIC — CONTROL ONLY via the
+	 * Silicon Labs ProSLIC API over SPI. TDM voice path omitted. */
+	slic@0 {
+		compatible = "silabs,si3226x";
+		reg = <0>;			// <<< VERIFY chip-select index
+		spi-max-frequency = <2000000>;	// <<< VERIFY
+		reset-gpios = <&gpio0 0 1>;	// <<< VERIFY pin (fxs_reset); 1=active-low
+	};
+};
+
+&soc {
+	/* Parallel NOR flash (32 MB, MX29GL256F) — board-specific layout. */
+	nor@20000000 {
+		compatible = "cfi-flash";
+		reg = <0x20000000 0x2000000>;
+		bank-width = <2>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0        { label = "Bootstrap";     reg = <0x0000000 0x0020000>; read-only; };
+			partition@20000    { label = "JFFS2";         reg = <0x0020000 0x1e80000>; };
+			partition@1ea0000  { label = "Bootloader1";   reg = <0x1ea0000 0x0080000>; };
+			partition@1f20000  { label = "Bootloader2";   reg = <0x1f20000 0x0080000>; };
+			partition@1fa0000  { label = "UniqueParam";   reg = <0x1fa0000 0x0020000>; read-only; };
+			partition@1fc0000  { label = "BootloaderCFG"; reg = <0x1fc0000 0x0020000>; read-only; };
+			partition@1fe0000  { label = "SharedCFG";     reg = <0x1fe0000 0x0020000>; };
+		};
+	};
+};
