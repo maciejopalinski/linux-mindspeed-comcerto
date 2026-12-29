@@ -25,6 +25,15 @@ properties:
   spi-cpha: true
   spi-cpol: true
 
+  clocks:
+    maxItems: 1
+    description:
+      PCM bit clock (PCLK), which must come with an 8 kHz frame sync. Without
+      it only the registers are accessible, not the chip's RAM.
+
+  clock-names:
+    const: pclk
+
   reset-gpios:
     maxItems: 1
 
@@ -50,6 +59,8 @@ examples:
             spi-max-frequency = <12000000>;
             spi-cpha;
             spi-cpol;
+            clocks = <&tdmclk>;
+            clock-names = "pclk";
             reset-gpios = <&gpio0 20 GPIO_ACTIVE_LOW>;
         };
     };

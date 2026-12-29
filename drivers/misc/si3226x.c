@@ -13,9 +13,11 @@
 
 #include <linux/bitrev.h>
 #include <linux/bits.h>
+#include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/gpio/consumer.h>
+#include <linux/iopoll.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/spi/spi.h>
@@ -30,11 +32,23 @@
 #define SI3226X_ID_REV		GENMASK(2, 0)
 #define SI3226X_MSTRSTAT	3
 #define SI3226X_MSTRSTAT_OK	0x1f	/* clocks present, PLL locked */
-#define SI3226X_SCRATCH		14	/* used by the vendor API for this check */
+#define SI3226X_RAMSTAT		4
+#define SI3226X_RAMSTAT_BUSY	BIT(0)
+#define SI3226X_RAM_ADDR_HI	5	/* address bits 10-8 in bits 7-5 */
+#define SI3226X_RAM_DATA	6	/* 4 registers, value shifted left by 3 */
+#define SI3226X_RAM_ADDR_LO	10	/* writing it starts the access */
+
+/* Locations the vendor API uses to check the control interface */
+#define SI3226X_SCRATCH		14
+#define SI3226X_RAM_SCRATCH	449
+#define SI3226X_RAM_MASK	GENMASK(28, 0)
+
+#define SI3226X_PCLK_HZ		2048000
 
 struct si3226x {
 	struct spi_device *spi;
 	struct gpio_desc *reset;
+	struct clk *pclk;
 	u8 buf[3] ____cacheline_aligned;
 };
 
@@ -75,6 +89,94 @@ static int si3226x_write(struct si3226x *slic, unsigned int chan, u8 reg, u8 val
 	return si3226x_xfer(slic, 0, chan, reg, &val);
 }
 
+static int si3226x_ram_wait(struct si3226x *slic, unsigned int chan)
+{
+	int ret, err;
+	u8 status;
+
+	ret = read_poll_timeout(si3226x_read, err,
+				err || !(status & SI3226X_RAMSTAT_BUSY),
+				10, 20000, false, slic, chan, SI3226X_RAMSTAT,
+				&status);
+	return err ?: ret;
+}
+
+static int si3226x_ram_start(struct si3226x *slic, unsigned int chan, u16 addr)
+{
+	int ret;
+
+	ret = si3226x_write(slic, chan, SI3226X_RAM_ADDR_HI, (addr >> 3) & 0xe0);
+	if (!ret)
+		ret = si3226x_write(slic, chan, SI3226X_RAM_ADDR_LO, addr & 0xff);
+	if (!ret)
+		ret = si3226x_ram_wait(slic, chan);
+	return ret;
+}
+
+static int si3226x_ram_read(struct si3226x *slic, unsigned int chan, u16 addr,
+			    u32 *val)
+{
+	u32 raw = 0;
+	int i, ret;
+	u8 byte;
+
+	ret = si3226x_ram_wait(slic, chan);
+	if (!ret)
+		ret = si3226x_ram_start(slic, chan, addr);
+	for (i = 0; !ret && i < 4; i++) {
+		ret = si3226x_read(slic, chan, SI3226X_RAM_DATA + i, &byte);
+		raw |= (u32)byte << (8 * i);
+	}
+	*val = raw >> 3;
+	return ret;
+}
+
+static int si3226x_ram_write(struct si3226x *slic, unsigned int chan, u16 addr,
+			     u32 val)
+{
+	int i, ret;
+
+	ret = si3226x_ram_wait(slic, chan);
+	for (i = 0; !ret && i < 4; i++)
+		ret = si3226x_write(slic, chan, SI3226X_RAM_DATA + i,
+				    (val << 3) >> (8 * i));
+	if (!ret)
+		ret = si3226x_ram_start(slic, chan, addr);
+	return ret;
+}
+
+static int si3226x_check_ram(struct si3226x *slic, unsigned int chan)
+{
+	static const u32 patterns[] = { 0x12345678, 0x0dcba987 };
+	struct device *dev = &slic->spi->dev;
+	u32 val, other;
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(patterns); i++) {
+		ret = si3226x_ram_write(slic, chan, SI3226X_RAM_SCRATCH,
+					patterns[i]);
+		/* Read elsewhere first, the data registers still hold ours. */
+		if (!ret)
+			ret = si3226x_ram_read(slic, chan,
+					       SI3226X_RAM_SCRATCH - 1, &other);
+		if (!ret)
+			ret = si3226x_ram_read(slic, chan, SI3226X_RAM_SCRATCH,
+					       &val);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "channel %u: RAM access failed\n",
+					     chan);
+		if (val != (patterns[i] & SI3226X_RAM_MASK))
+			return dev_err_probe(dev, -EIO,
+					     "channel %u: RAM: wrote %#010x, read %#010x\n",
+					     chan, patterns[i], val);
+		dev_dbg(dev, "channel %u: RAM %#010x, neighbour %#010x\n",
+			chan, val, other);
+	}
+
+	return 0;
+}
+
 static int si3226x_check_channel(struct si3226x *slic, unsigned int chan)
 {
 	static const u8 patterns[] = { 0x5a, 0xa5, 0x00 };
@@ -103,7 +205,8 @@ static int si3226x_check_channel(struct si3226x *slic, unsigned int chan)
 	dev_info(dev, "channel %u: ID %#04x (revision %lu), PCM clock %s\n",
 		 chan, id, id & SI3226X_ID_REV,
 		 status == SI3226X_MSTRSTAT_OK ? "running" : "missing");
-	return 0;
+
+	return slic->pclk ? si3226x_check_ram(slic, chan) : 0;
 }
 
 static int si3226x_probe(struct spi_device *spi)
@@ -123,6 +226,13 @@ static int si3226x_probe(struct spi_device *spi)
 	if (IS_ERR(slic->reset))
 		return dev_err_probe(dev, PTR_ERR(slic->reset),
 				     "cannot get reset GPIO\n");
+
+	slic->pclk = devm_clk_get_optional_enabled_with_rate(dev, "pclk",
+							     SI3226X_PCLK_HZ);
+	if (IS_ERR(slic->pclk))
+		return dev_err_probe(dev, PTR_ERR(slic->pclk),
+				     "cannot start PCM clock\n");
+
 	fsleep(1000);
 	gpiod_set_value_cansleep(slic->reset, 0);
 	msleep(250);
