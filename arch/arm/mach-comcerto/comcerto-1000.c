@@ -28,6 +28,8 @@
 #include <asm/mach/arch.h>
 #include <asm/mach/map.h>
 #include <mach/hardware.h>
+#include <mach/irq.h>
+#include <mach/irqs.h>
 
 /***********************************************************
  *   Virtual address Mapping                               *
@@ -142,5 +144,44 @@ static struct map_desc comcerto_io_desc[] __initdata = {
 void __init device_map_io(void)
 {
 	iotable_init(comcerto_io_desc, ARRAY_SIZE(comcerto_io_desc));
+}
+
+/* IRQ configuration table */
+static struct comcerto_irq_desc comcerto_irq_table[] __initdata = {
+	{IRQ_EMAC0_BATCH,		handle_level_irq,			1},
+	{IRQ_EMAC1_BATCH,		handle_level_irq,			2},
+	{IRQ_ARAM,			comcerto_handle_secondary_level_irq,	3},
+	{IRQ_PCIe0_EXT,			handle_level_irq,			4},
+	{IRQ_PCIe1_EXT,			handle_level_irq,			5},
+	{IRQ_PCIe0_INT,			comcerto_handle_secondary_level_irq,	6},
+	{IRQ_PCIe1_INT,			comcerto_handle_secondary_level_irq,	7},
+	{IRQ_USB0,			comcerto_handle_secondary_level_irq,	8},
+	{STATUS_REG_1,			NULL,					9},
+	{IRQ_PTP0,			handle_level_irq,			10},
+	{IRQ_TIMER1,			comcerto_handle_secondary_level_irq,	11},
+	{IRQ_TIMER3,			comcerto_handle_secondary_level_irq,	12},
+	{IRQ_TIMER4,			comcerto_handle_secondary_level_irq,	13},
+	{IRQ_TIMER5,			comcerto_handle_secondary_level_irq,	14},
+	{IRQ_SPI,			comcerto_handle_secondary_level_irq,	15},
+	{IRQ_EMAC0,			comcerto_handle_secondary_level_irq,	16},
+	{IRQ_EMAC1,			comcerto_handle_secondary_level_irq,	17},
+	{IRQ_IPSEC_WRAP,		handle_level_irq,			18},
+	{IRQ_I2C,			comcerto_handle_secondary_level_irq,	19},
+	{IRQ_CSP_PMU,			handle_level_irq,			-1},
+	{IRQ_UART1,			comcerto_handle_secondary_level_irq,	-1},
+	{IRQ_UART0,			comcerto_handle_secondary_level_irq,	-1},
+	{IRQ_G2,			handle_level_irq,			-1},
+	{IRQ_G1,			handle_level_irq,			-1},
+	{IRQ_G0,			handle_level_irq,			-1},
+	{IRQ_FPP,			handle_level_irq,			-1},
+	{IRQ_CSPVED1RX,			handle_level_irq,			-1},
+	{IRQ_CSPVED0RX,			handle_level_irq,			-1},
+	{IRQ_SPDRV_ACP_REQ,		handle_level_irq,			-1},
+	{IRQ_SPDRV_ACP_WORK_DONE,	handle_level_irq,			-1}
+};
+
+void __init device_irq_init(void)
+{
+	comcerto_irq_init(comcerto_irq_table, ARRAY_SIZE(comcerto_irq_table));
 }
 

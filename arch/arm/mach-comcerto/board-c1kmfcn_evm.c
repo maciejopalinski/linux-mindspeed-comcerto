@@ -69,6 +69,7 @@ static void __init platform_map_io(void)
 
 static void __init platform_irq_init(void)
 {
+	device_irq_init();
 }
 
 static void __init platform_init(void)
