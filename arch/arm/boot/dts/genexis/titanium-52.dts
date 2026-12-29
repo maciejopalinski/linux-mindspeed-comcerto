@@ -110,20 +110,22 @@
 };
 
 &mdio0 {
-	/* The AR8328's five internal PHYs answer on this external MDIO bus at
-	 * addresses 0-4 (PHYID1 = 0x004d). The switch's register interface sits
-	 * at 0x10-0x18 on the same bus, so there's no address conflict. */
-	swphy0: ethernet-phy@0 { reg = <0>; };
-	swphy1: ethernet-phy@1 { reg = <1>; };
-	swphy2: ethernet-phy@2 { reg = <2>; };
-	swphy3: ethernet-phy@3 { reg = <3>; };
-
 	/* Qualcomm Atheros AR8328N — mainline qca8k DSA driver. */
 	switch@10 {
 		compatible = "qca,qca8328";
 		reg = <0x10>;			// <<< VERIFY switch MDIO addr (0x10 typ.)
-		#address-cells = <1>;
-		#size-cells = <0>;
+
+		/* The PHYs also answer on the external bus, but qca8k cannot
+		 * mix ports using that with ones without a PHY (the WAN). */
+		mdio {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			swphy0: ethernet-phy@0 { reg = <0>; };
+			swphy1: ethernet-phy@1 { reg = <1>; };
+			swphy2: ethernet-phy@2 { reg = <2>; };
+			swphy3: ethernet-phy@3 { reg = <3>; };
+		};
 
 		ports {
 			#address-cells = <1>;
@@ -144,18 +146,55 @@
 				};
 			};
 
-			/* User ports; each must phandle its internal PHY, because
-			 * the switch is on the SoC's external MDIO (no N:N port/PHY
-			 * mapping). Switch port N uses internal PHY N-1.
+			/* User ports; switch port N uses internal PHY N-1.
 			 *
 			 * Names follow the port map in the stock firmware's
 			 * genexis-switch.ko, which numbers the jacks in reverse.
-			 * It uses port 5 as a second CPU port (GEMAC0) and port 6
-			 * for the WAN; neither is described here yet. */
-			port@1 { reg = <1>; label = "lan4"; phy-handle = <&swphy0>; };
-			port@2 { reg = <2>; label = "lan3"; phy-handle = <&swphy1>; };
-			port@3 { reg = <3>; label = "lan2"; phy-handle = <&swphy2>; };
-			port@4 { reg = <4>; label = "lan1"; phy-handle = <&swphy3>; };
+			 * It uses port 5 as a second CPU port (GEMAC0), which
+			 * qca8k does not support. */
+			port@1 {
+				reg = <1>;
+				label = "lan4";
+				phy-mode = "internal";
+				phy-handle = <&swphy0>;
+			};
+
+			port@2 {
+				reg = <2>;
+				label = "lan3";
+				phy-mode = "internal";
+				phy-handle = <&swphy1>;
+			};
+
+			port@3 {
+				reg = <3>;
+				label = "lan2";
+				phy-mode = "internal";
+				phy-handle = <&swphy2>;
+			};
+
+			port@4 {
+				reg = <4>;
+				label = "lan1";
+				phy-mode = "internal";
+				phy-handle = <&swphy3>;
+			};
+
+			/* WAN: SerDes link to the Hybrid Element (e.g. a GPON
+			 * module) that the unit clicks onto. The bootloader sets
+			 * SGMII_EN in PORT6_PAD_CTRL and BASE-X mode in
+			 * SGMII_CTRL; there is no PHY on the MDIO bus.
+			 *
+			 * Disabled: qca8k_port_enable() dereferences the port's
+			 * PHY unconditionally, so opening a port without one
+			 * crashes the kernel. */
+			port@6 {
+				reg = <6>;
+				label = "wan";
+				phy-mode = "1000base-x";
+				managed = "in-band-status";
+				status = "disabled";
+			};
 		};
 	};
 };
