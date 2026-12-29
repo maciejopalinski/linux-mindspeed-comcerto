@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 /dts-v1/;
 
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
 #include "mindspeed/comcerto-1000.dtsi"
 
 / {
@@ -23,40 +26,62 @@
 		reg = <0x80800000 0x07800000>;
 	};
 
+	/* Pins and polarity are from the HRG1000 table in the stock firmware's
+	 * packetfront-gpio.ko. */
 	leds {
 		compatible = "gpio-leds";
-		status = "disabled";
 
-		led-power {
-			label = "genexis:green:power";		// <<< VERIFY colour/pin
-			gpios = <&gpio0 1 0>;			// <<< VERIFY pin (0=active-high)
+		led-status {
+			label = "status";
+			gpios = <&gpio0 16 GPIO_ACTIVE_HIGH>;
 			default-state = "on";
 		};
 
-		led-internet {
-			label = "genexis:green:internet";	// <<< VERIFY
-			gpios = <&gpio0 2 0>;			// <<< VERIFY pin
+		led-fault {
+			label = "fault";
+			gpios = <&gpio0 15 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
 		};
-		/* add wifi / phone / lan LEDs the same way */
+
+		led-phone {
+			label = "phone";
+			gpios = <&gpio0 17 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
+
+		led-internet {
+			label = "internet";
+			gpios = <&gpio0 18 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
+
+		led-wlan {
+			label = "wlan";
+			gpios = <&gpio0 19 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
 	};
 
 	keys {
 		compatible = "gpio-keys-polled";
-		status = "disabled";
 		poll-interval = <100>;
 
-		button-0 {
-			label = "button0";			// <<< VERIFY function
-			linux,code = <0x211>;			// KEY_WPS_BUTTON <<< VERIFY
-			gpios = <&gpio0 3 1>;			// <<< VERIFY pin (1=active-low)
+		button-reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&gpio0 5 GPIO_ACTIVE_HIGH>;
 		};
 
-		button-1 {
-			label = "button1";			// <<< VERIFY function
-			linux,code = <0x198>;			// KEY_RESTART <<< VERIFY
-			gpios = <&gpio0 4 1>;			// <<< VERIFY pin
+		button-wps {
+			label = "wps";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&gpio0 7 GPIO_ACTIVE_HIGH>;
 		};
 	};
+};
+
+&gpio0 {
+	status = "okay";
 };
 
 &uart0 {
@@ -92,7 +117,6 @@
 	swphy1: ethernet-phy@1 { reg = <1>; };
 	swphy2: ethernet-phy@2 { reg = <2>; };
 	swphy3: ethernet-phy@3 { reg = <3>; };
-	swphy4: ethernet-phy@4 { reg = <4>; };
 
 	/* Qualcomm Atheros AR8328N — mainline qca8k DSA driver. */
 	switch@10 {
@@ -120,14 +144,18 @@
 				};
 			};
 
-			/* user ports; each must phandle its internal PHY, because
+			/* User ports; each must phandle its internal PHY, because
 			 * the switch is on the SoC's external MDIO (no N:N port/PHY
-			 * mapping). AR8328: LAN port N uses internal PHY N-1. */
-			port@1 { reg = <1>; label = "lan1"; phy-handle = <&swphy0>; };
-			port@2 { reg = <2>; label = "lan2"; phy-handle = <&swphy1>; };
-			port@3 { reg = <3>; label = "lan3"; phy-handle = <&swphy2>; };
-			port@4 { reg = <4>; label = "lan4"; phy-handle = <&swphy3>; };
-			port@5 { reg = <5>; label = "lan5"; phy-handle = <&swphy4>; };
+			 * mapping). Switch port N uses internal PHY N-1.
+			 *
+			 * Names follow the port map in the stock firmware's
+			 * genexis-switch.ko, which numbers the jacks in reverse.
+			 * It uses port 5 as a second CPU port (GEMAC0) and port 6
+			 * for the WAN; neither is described here yet. */
+			port@1 { reg = <1>; label = "lan4"; phy-handle = <&swphy0>; };
+			port@2 { reg = <2>; label = "lan3"; phy-handle = <&swphy1>; };
+			port@3 { reg = <3>; label = "lan2"; phy-handle = <&swphy2>; };
+			port@4 { reg = <4>; label = "lan1"; phy-handle = <&swphy3>; };
 		};
 	};
 };
@@ -147,7 +175,7 @@
 		compatible = "silabs,si3226x";
 		reg = <0>;			// <<< VERIFY chip-select index
 		spi-max-frequency = <2000000>;	// <<< VERIFY
-		reset-gpios = <&gpio0 0 1>;	// <<< VERIFY pin (fxs_reset); 1=active-low
+		reset-gpios = <&gpio0 20 GPIO_ACTIVE_LOW>;	// fxs_reset
 		status = "disabled";
 	};
 };
