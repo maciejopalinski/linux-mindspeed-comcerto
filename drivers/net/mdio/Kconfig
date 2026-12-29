@@ -6,6 +6,12 @@
 menu "MDIO controller drivers"
 	depends on PHYLIB
 
+config MDIO_COMCERTO1000
+	tristate "Mindspeed Comcerto 1000 MDIO bus"
+	depends on OF_MDIO
+	help
+		Cadence-GEM MDIO bus found on the Comcerto 1000 Ethernet MAC.
+
 config FWNODE_MDIO
 	def_tristate (ACPI || OF) || COMPILE_TEST
 	help
