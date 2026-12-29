@@ -36,6 +36,12 @@ CONFIG_INPUT_EVDEV=y
 CONFIG_INPUT_KEYBOARD=y
 CONFIG_KEYBOARD_GPIO_POLLED=y
 
+## --- SPI and the telephone line chip ---
+CONFIG_SPI=y
+CONFIG_SPI_DESIGNWARE=y
+CONFIG_SPI_DW_MMIO=y
+CONFIG_SI3226X=y
+
 ## --- watchdog (needs a userspace daemon to feed it) ---
 CONFIG_WATCHDOG=y
 CONFIG_COMCERTO1000_WATCHDOG=y
