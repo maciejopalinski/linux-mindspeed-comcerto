@@ -8,7 +8,8 @@ title: Mindspeed Comcerto 1000 GPIO controller
 
 description: |
   The controller has 32 GPIOs. The output value, output-enable, and input
-  registers are at offsets 0x00, 0x04, and 0x10 respectively.
+  registers are at offsets 0x00, 0x04, and 0x10 respectively. Most lines share
+  their pad with a peripheral, selected per pin in the register at 0x58.
 
 maintainers:
   - devicetree@vger.kernel.org
@@ -30,6 +31,27 @@ properties:
       The first cell is the GPIO line number. The second cell is the
       standard GPIO flags field.
 
+  gpio-ranges:
+    maxItems: 1
+
+patternProperties:
+  "-pins$":
+    type: object
+    $ref: /schemas/pinctrl/pinmux-node.yaml#
+    additionalProperties: false
+
+    properties:
+      groups:
+        items:
+          enum: [spi, spi_ss0, spi_ss1, spi_ss2, spi_ss3]
+
+      function:
+        enum: [spi]
+
+    required:
+      - groups
+      - function
+
 required:
   - compatible
   - reg
@@ -40,9 +62,15 @@ additionalProperties: false
 
 examples:
   - |
-    gpio@10070000 {
+    gpio0: gpio@10070000 {
         compatible = "mindspeed,comcerto1000-gpio", "syscon";
         reg = <0x10070000 0x60>;
         gpio-controller;
         #gpio-cells = <2>;
+        gpio-ranges = <&gpio0 0 0 32>;
+
+        spi0-pins {
+            groups = "spi", "spi_ss0";
+            function = "spi";
+        };
     };
