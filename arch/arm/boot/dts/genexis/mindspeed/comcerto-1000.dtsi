@@ -82,6 +82,47 @@
 			reg = <0x100b0000 0x108>;
 		};
 
+		pciephy: syscon@10060000 {
+			compatible = "syscon";
+			reg = <0x10060000 0x1000>;
+		};
+
+		pcie0: pcie@10010000 {
+			compatible = "mindspeed,comcerto1000-pcie";
+			reg = <0x10010000 0x2000>, <0x11400000 0x1000>;
+			reg-names = "control", "command";
+			mindspeed,port-id = <0>;
+			mindspeed,clock-syscon = <&clkctrl>;
+			mindspeed,gpio-syscon = <&gpio0>;
+			mindspeed,phy-syscon = <&pciephy>;
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			bus-range = <0x00 0x7f>;
+			linux,pci-domain = <0>;
+			ranges = <0x02000000 0x0 0x40000000
+				  0x40000000 0x0 0x10000000>;
+			status = "disabled";
+		};
+
+		pcie1: pcie@10030000 {
+			compatible = "mindspeed,comcerto1000-pcie";
+			reg = <0x10030000 0x2000>, <0x11410000 0x1000>;
+			reg-names = "control", "command";
+			mindspeed,port-id = <1>;
+			mindspeed,clock-syscon = <&clkctrl>;
+			mindspeed,gpio-syscon = <&gpio0>;
+			mindspeed,phy-syscon = <&pciephy>;
+			device_type = "pci";
+			#address-cells = <3>;
+			#size-cells = <2>;
+			bus-range = <0x80 0xff>;
+			linux,pci-domain = <1>;
+			ranges = <0x02000000 0x0 0x50000000
+				  0x50000000 0x0 0x10000000>;
+			status = "disabled";
+		};
+
 		usbphy: usb-phy {
 			compatible = "mindspeed,comcerto1000-usb-phy";
 			mindspeed,clock-syscon = <&clkctrl>;
