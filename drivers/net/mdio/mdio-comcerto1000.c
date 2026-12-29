@@ -18,10 +18,12 @@
  * the GEM core registers are shared with the future datapath driver.
  */
 
+#include <linux/bits.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/mii.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_mdio.h>
 #include <linux/phy.h>
 #include <linux/platform_device.h>
@@ -92,9 +94,57 @@ static int c1k_mdio_write(struct mii_bus *bus, int phy, int reg, u16 val)
 	return c1k_mdio_wait_idle(m);
 }
 
+/*
+ * The Titanium-52 bootloader puts every AR8328 port into 802.1Q "secure" mode
+ * and only undoes that on the way to its interactive prompt. After a flash
+ * autoboot the switch therefore drops all traffic, and qca8k does not reset
+ * the mode itself. Do it here, before the bus (and so qca8k) is registered.
+ */
+#define AR8328_PORTS			7
+#define AR8328_PAGE_PHY			0x18
+#define AR8328_PORT_LOOKUP_CTRL(p)	(0x660 + (p) * 0xc)
+#define AR8328_LOOKUP_VLAN_MODE		GENMASK(9, 8)
+
+static int c1k_mdio_ar8328_clear_vlan_mode(struct mii_bus *bus)
+{
+	int port, ret;
+
+	/* 32-bit registers are paged and accessed as two 16-bit halves */
+	ret = c1k_mdio_write(bus, AR8328_PAGE_PHY, 0,
+			     AR8328_PORT_LOOKUP_CTRL(0) >> 9);
+	if (ret)
+		return ret;
+
+	for (port = 0; port < AR8328_PORTS; port++) {
+		u32 addr = AR8328_PORT_LOOKUP_CTRL(port);
+		int phy = 0x10 | ((addr >> 6) & 0x7);
+		int reg = (addr >> 1) & 0x1e;
+		int lo, hi;
+
+		lo = c1k_mdio_read(bus, phy, reg);
+		if (lo < 0)
+			return lo;
+		hi = c1k_mdio_read(bus, phy, reg + 1);
+		if (hi < 0)
+			return hi;
+
+		/* the switch latches the value on the high-half write */
+		ret = c1k_mdio_write(bus, phy, reg,
+				     lo & ~AR8328_LOOKUP_VLAN_MODE);
+		if (ret)
+			return ret;
+		ret = c1k_mdio_write(bus, phy, reg + 1, hi);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 static int c1k_mdio_probe(struct platform_device *pdev)
 {
 	struct device_node *np = pdev->dev.of_node;
+	struct device_node *sw;
 	struct c1k_mdio *m;
 	struct mii_bus *bus;
 	struct resource *res;
@@ -126,6 +176,15 @@ static int c1k_mdio_probe(struct platform_device *pdev)
 	bus->write = c1k_mdio_write;
 	bus->parent = &pdev->dev;
 	snprintf(bus->id, MII_BUS_ID_SIZE, "%s", dev_name(&pdev->dev));
+
+	sw = of_get_compatible_child(np, "qca,qca8328");
+	if (sw) {
+		of_node_put(sw);
+		ret = c1k_mdio_ar8328_clear_vlan_mode(bus);
+		if (ret)
+			dev_warn(&pdev->dev,
+				 "failed to clear switch VLAN mode: %d\n", ret);
+	}
 
 	ret = of_mdiobus_register(bus, np);
 	if (ret)
