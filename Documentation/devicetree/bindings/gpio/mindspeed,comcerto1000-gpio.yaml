@@ -35,6 +35,11 @@ properties:
     maxItems: 1
 
 patternProperties:
+  '-hog$':
+    type: object
+    required:
+      - gpio-hog
+
   "-pins$":
     type: object
     $ref: /schemas/pinctrl/pinmux-node.yaml#

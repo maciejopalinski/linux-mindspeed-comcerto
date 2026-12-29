@@ -82,6 +82,18 @@
 
 &gpio0 {
 	status = "okay";
+
+	/*
+	 * Power for the cable TV receiver. The pin floats high, so leaving it
+	 * alone turns the receiver on. The stock firmware keeps it off unless
+	 * cable TV is configured.
+	 */
+	catv-enable-hog {
+		gpio-hog;
+		gpios = <23 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "catv_enable";
+	};
 };
 
 &uart0 {
