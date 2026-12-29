@@ -418,9 +418,7 @@ static int c1000_pcie_probe(struct platform_device *pdev)
 	pcie->mem.end = pcie->mem.start + C1000_PCIE_MEM_SIZE - 1;
 	pcie->mem.flags = IORESOURCE_MEM;
 	pcie->mem.name = dev_name(dev);
-	ret = devm_request_resource(dev, &iomem_resource, &pcie->mem);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to reserve PCIe memory window\n");
+	/* The platform already reserves this aperture in iomem_resource. */
 
 	pcie->busn.start = pcie->bus_start;
 	pcie->busn.end = pcie->bus_end;
