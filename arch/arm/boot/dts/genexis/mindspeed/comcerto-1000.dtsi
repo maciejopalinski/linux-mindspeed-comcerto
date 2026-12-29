@@ -82,7 +82,13 @@
 			reg = <0x10070000 0x60>;
 			gpio-controller;
 			#gpio-cells = <2>;
+			gpio-ranges = <&gpio0 0 0 32>;
 			status = "disabled";
+
+			spi0_pins: spi0-pins {
+				groups = "spi", "spi_ss0";
+				function = "spi";
+			};
 		};
 
 		clkctrl: syscon@100b0000 {
