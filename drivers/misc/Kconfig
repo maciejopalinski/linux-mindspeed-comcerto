@@ -588,10 +588,13 @@ config SI3226X
 	depends on SPI
 	depends on GPIOLIB || COMPILE_TEST
 	select BITREVERSE
+	select CRC32
+	select FW_LOADER
 	help
 	  Say Y here to include support for the control interface of the
-	  Silicon Labs Si3226x dual-channel ProSLIC. It only resets and
-	  identifies the chip so far; the phone lines stay off.
+	  Silicon Labs Si3226x dual-channel ProSLIC. It identifies the chip
+	  and loads its patch and line settings from the firmware file
+	  silabs/si3226x-revc.bin; the phone lines stay unpowered.
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called si3226x.
