@@ -178,6 +178,15 @@ config COMMON_CLK_BM1880
 	help
 	  This driver supports the clocks on Bitmain BM1880 SoC.
 
+config COMMON_CLK_COMCERTO1000_TDM
+	tristate "Clock driver for the Mindspeed Comcerto 1000 TDM bus"
+	depends on ARCH_COMCERTO || COMPILE_TEST
+	select MFD_SYSCON
+	help
+	  Say Y here to support the bit clock and frame sync that the
+	  Comcerto 1000 SoC drives on its TDM pins. Telephony chips on that
+	  bus need them.
+
 config COMMON_CLK_CDCE706
 	tristate "Clock driver for TI CDCE706 clock synthesizer"
 	depends on I2C

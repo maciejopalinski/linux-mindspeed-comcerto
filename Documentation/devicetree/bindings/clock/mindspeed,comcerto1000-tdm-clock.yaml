@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/mindspeed,comcerto1000-tdm-clock.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Mindspeed Comcerto 1000 TDM bus clock
+
+description:
+  Bit clock and 8 kHz frame sync that the SoC drives on its TDM pins, derived
+  from the AHB clock.
+
+maintainers:
+  - devicetree@vger.kernel.org
+
+properties:
+  compatible:
+    const: mindspeed,comcerto1000-tdm-clock
+
+  clocks:
+    maxItems: 1
+
+  "#clock-cells":
+    const: 0
+
+  mindspeed,clock-syscon:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Clock and reset control block.
+
+  mindspeed,gpio-syscon:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: GPIO block, which also controls the TDM pads.
+
+required:
+  - compatible
+  - clocks
+  - "#clock-cells"
+  - mindspeed,clock-syscon
+  - mindspeed,gpio-syscon
+
+additionalProperties: false
+
+examples:
+  - |
+    tdm-clock {
+        compatible = "mindspeed,comcerto1000-tdm-clock";
+        clocks = <&periph_clk>;
+        #clock-cells = <0>;
+        mindspeed,clock-syscon = <&clkctrl>;
+        mindspeed,gpio-syscon = <&gpio0>;
+    };
