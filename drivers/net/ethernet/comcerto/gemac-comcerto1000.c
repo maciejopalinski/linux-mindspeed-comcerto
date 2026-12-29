@@ -152,6 +152,7 @@ struct c1k_gemac {
 	struct sk_buff		*tx_skb[TX_RING];
 	dma_addr_t		tx_dma[TX_RING];
 	u32			tx_len[TX_RING];
+	atomic_t		rx_refill_pending;
 
 	struct napi_struct	napi;
 	struct timer_list	tx_timer;
@@ -178,7 +179,7 @@ static int c1k_rx_refill(struct c1k_gemac *gp, int i)
 	dma = dma_map_single(gp->dev, skb->data, RX_BUF_SIZE, DMA_FROM_DEVICE);
 	if (dma_mapping_error(gp->dev, dma)) {
 		dev_kfree_skb(skb);
-		return -ENOMEM;
+		return -EIO;
 	}
 
 	gp->rx_skb[i] = skb;
@@ -189,12 +190,37 @@ static int c1k_rx_refill(struct c1k_gemac *gp, int i)
 	return 0;
 }
 
+static void c1k_rx_cleanup(struct c1k_gemac *gp)
+{
+	int i;
+
+	for (i = 0; i < RX_RING; i++) {
+		if (!gp->rx_skb[i])
+			continue;
+
+		dma_unmap_single(gp->dev, gp->rx_dma[i], RX_BUF_SIZE,
+				 DMA_FROM_DEVICE);
+		dev_kfree_skb(gp->rx_skb[i]);
+		gp->rx_skb[i] = NULL;
+	}
+}
+
 /* ---- hardware init: the vendor c1000 slow-path sequence ---- */
-static void c1k_hw_init(struct c1k_gemac *gp)
+static int c1k_hw_init(struct c1k_gemac *gp)
 {
 	const u8 *mac = gp->ndev->dev_addr;
 	u32 ncfgr, dma_cfg;
-	int i;
+	int i, ret;
+
+	/* Allocate every RX buffer before exposing the ring to the hardware. */
+	for (i = 0; i < RX_RING; i++) {
+		ret = c1k_rx_refill(gp, i);
+		if (ret) {
+			c1k_rx_cleanup(gp);
+			return ret;
+		}
+	}
+	atomic_set(&gp->rx_refill_pending, 0);
 
 	/* 1. MAC link mode: fixed RGMII 1G full-duplex to the switch CPU port. */
 	writel(GEM_CFG_1G_FD, gp->base + GEM_CFG);
@@ -225,8 +251,6 @@ static void c1k_hw_init(struct c1k_gemac *gp)
 
 	/* 4. Descriptor rings in ARAM. Fill RX with buffers BEFORE the datapath
 	 * comes on. */
-	for (i = 0; i < RX_RING; i++)
-		c1k_rx_refill(gp, i);
 	gp->rx_clean = 0;
 	for (i = 0; i < TX_RING; i++) {
 		gp->tx_ring[i].txdata = 0;
@@ -271,6 +295,7 @@ static void c1k_hw_init(struct c1k_gemac *gp)
 
 	netdev_info(gp->ndev, "gemac datapath up%s\n",
 		    loopback ? " (MAC loopback)" : "");
+	return 0;
 }
 
 /* ---- TX completion reclaim: HW sets GEMTX_USED when a descriptor is done ---- */
@@ -301,7 +326,12 @@ static void c1k_tx_timer(struct timer_list *timer)
 
 	netif_tx_lock(gp->ndev);
 	c1k_tx_reclaim(gp);
-	if (READ_ONCE(gp->tx_timer_active) && gp->tx_head != gp->tx_tail)
+	if (atomic_read(&gp->rx_refill_pending) &&
+	    napi_schedule_prep(&gp->napi))
+		__napi_schedule(&gp->napi);
+	if (READ_ONCE(gp->tx_timer_active) &&
+	    (gp->tx_head != gp->tx_tail ||
+	     atomic_read(&gp->rx_refill_pending)))
 		mod_timer(&gp->tx_timer, jiffies + 1);
 	netif_tx_unlock(gp->ndev);
 }
@@ -351,12 +381,20 @@ static netdev_tx_t c1k_xmit(struct sk_buff *skb, struct net_device *ndev)
 static int c1k_poll(struct napi_struct *napi, int budget)
 {
 	struct c1k_gemac *gp = container_of(napi, struct c1k_gemac, napi);
-	int done = 0;
+	int done = 0, i;
 
 	/* Reclaim on RX activity as well as the TX timer. */
 	netif_tx_lock(gp->ndev);
 	c1k_tx_reclaim(gp);
 	netif_tx_unlock(gp->ndev);
+
+	for (i = 0; i < RX_RING; i++) {
+		if (gp->rx_skb[i])
+			continue;
+
+		if (!c1k_rx_refill(gp, i))
+			atomic_dec(&gp->rx_refill_pending);
+	}
 
 	while (done < budget) {
 		u32 i = gp->rx_clean % RX_RING;
@@ -372,6 +410,7 @@ static int c1k_poll(struct napi_struct *napi, int budget)
 		dma_unmap_single(gp->dev, gp->rx_dma[i], RX_BUF_SIZE,
 				 DMA_FROM_DEVICE);
 		skb = gp->rx_skb[i];
+		gp->rx_skb[i] = NULL;
 
 		if (len && len <= RX_BUF_SIZE) {
 			skb_put(skb, len);
@@ -385,7 +424,16 @@ static int c1k_poll(struct napi_struct *napi, int budget)
 
 		/* release one slot back to the admission block, then refill */
 		writel(len, gp->base + ADM_BLOCK + ADM_PKTDQ);
-		c1k_rx_refill(gp, i);
+		if (c1k_rx_refill(gp, i)) {
+			gp->rx_ring[i].rx_data = 0;
+			gp->rx_ring[i].rx_status =
+				(i == RX_RING - 1) ? GEMRX_WRAP : 0;
+			gp->rx_ring[i].rx_extstatus = GEMRX_OWN;
+			atomic_inc(&gp->rx_refill_pending);
+			dev_err_ratelimited(gp->dev,
+					    "RX buffer refill failed; retrying\n");
+			mod_timer(&gp->tx_timer, jiffies + 1);
+		}
 		gp->rx_clean++;
 		done++;
 	}
@@ -428,10 +476,18 @@ static int c1k_open(struct net_device *ndev)
 			return ret;
 	}
 
-	napi_enable(&gp->napi);
-	c1k_hw_init(gp);
 	timer_setup(&gp->tx_timer, c1k_tx_timer, 0);
 	WRITE_ONCE(gp->tx_timer_active, true);
+	napi_enable(&gp->napi);
+	ret = c1k_hw_init(gp);
+	if (ret) {
+		WRITE_ONCE(gp->tx_timer_active, false);
+		timer_shutdown_sync(&gp->tx_timer);
+		napi_disable(&gp->napi);
+		if (!norxirq)
+			free_irq(gp->rx_irq, gp);
+		return ret;
+	}
 	netif_start_queue(ndev);
 	netif_carrier_on(ndev);		/* fixed link to the switch CPU port */
 	return 0;
@@ -440,7 +496,6 @@ static int c1k_open(struct net_device *ndev)
 static int c1k_stop(struct net_device *ndev)
 {
 	struct c1k_gemac *gp = netdev_priv(ndev);
-	int i;
 
 	netif_stop_queue(ndev);
 	netif_tx_lock(ndev);
@@ -457,14 +512,7 @@ static int c1k_stop(struct net_device *ndev)
 		free_irq(gp->rx_irq, gp);
 
 	/* free ring buffers */
-	for (i = 0; i < RX_RING; i++) {
-		if (gp->rx_skb[i]) {
-			dma_unmap_single(gp->dev, gp->rx_dma[i], RX_BUF_SIZE,
-					 DMA_FROM_DEVICE);
-			dev_kfree_skb(gp->rx_skb[i]);
-			gp->rx_skb[i] = NULL;
-		}
-	}
+	c1k_rx_cleanup(gp);
 	c1k_tx_reclaim(gp);
 	return 0;
 }
