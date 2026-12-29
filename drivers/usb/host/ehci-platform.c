@@ -29,6 +29,7 @@
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
+#include <linux/phy/phy.h>
 #include <linux/reset.h>
 #include <linux/sys_soc.h>
 #include <linux/timer.h>
@@ -48,6 +49,10 @@
 struct ehci_platform_priv {
 	struct clk *clks[EHCI_MAX_CLKS];
 	struct reset_control *rsts;
+	struct phy *phy;
+	u32 caps_offset;
+	bool phy_initialized;
+	bool phy_powered;
 	bool reset_on_resume;
 	bool quirk_poll;
 	struct timer_list poll_timer;
@@ -69,7 +74,7 @@ static int ehci_platform_reset(struct usb_hcd *hcd)
 			return retval;
 	}
 
-	ehci->caps = hcd->regs + pdata->caps_offset;
+	ehci->caps = hcd->regs + hcd_to_ehci_priv(hcd)->caps_offset;
 	retval = ehci_setup(hcd);
 	if (retval)
 		return retval;
@@ -88,7 +93,7 @@ static int ehci_platform_power_on(struct platform_device *dev)
 {
 	struct usb_hcd *hcd = platform_get_drvdata(dev);
 	struct ehci_platform_priv *priv = hcd_to_ehci_priv(hcd);
-	int clk, ret;
+	int clk, ret, phy_err;
 
 	for (clk = 0; clk < EHCI_MAX_CLKS && priv->clks[clk]; clk++) {
 		ret = clk_prepare_enable(priv->clks[clk]);
@@ -96,8 +101,27 @@ static int ehci_platform_power_on(struct platform_device *dev)
 			goto err_disable_clks;
 	}
 
+	if (priv->phy) {
+		ret = phy_init(priv->phy);
+		if (ret)
+			goto err_disable_clks;
+		priv->phy_initialized = true;
+
+		ret = phy_power_on(priv->phy);
+		if (ret)
+			goto err_exit_phy;
+		priv->phy_powered = true;
+	}
+
 	return 0;
 
+err_exit_phy:
+	phy_err = phy_exit(priv->phy);
+	if (phy_err)
+		dev_err(&dev->dev, "failed to exit USB PHY after power-on error: %d\n",
+			phy_err);
+	else
+		priv->phy_initialized = false;
 err_disable_clks:
 	while (--clk >= 0)
 		clk_disable_unprepare(priv->clks[clk]);
@@ -109,7 +133,33 @@ static void ehci_platform_power_off(struct platform_device *dev)
 {
 	struct usb_hcd *hcd = platform_get_drvdata(dev);
 	struct ehci_platform_priv *priv = hcd_to_ehci_priv(hcd);
+	bool disable_clks = true;
 	int clk;
+
+	if (priv->phy_powered) {
+		int ret = phy_power_off(priv->phy);
+
+		if (ret) {
+			dev_err(&dev->dev, "failed to power off USB PHY: %d\n", ret);
+			disable_clks = false;
+		} else {
+			priv->phy_powered = false;
+		}
+	}
+
+	if (priv->phy_initialized && !priv->phy_powered) {
+		int ret = phy_exit(priv->phy);
+
+		if (ret) {
+			dev_err(&dev->dev, "failed to exit USB PHY: %d\n", ret);
+			disable_clks = false;
+		} else {
+			priv->phy_initialized = false;
+		}
+	}
+
+	if (!disable_clks)
+		return;
 
 	for (clk = EHCI_MAX_CLKS - 1; clk >= 0; clk--)
 		clk_disable_unprepare(priv->clks[clk]);
@@ -280,6 +330,18 @@ static int ehci_platform_probe(struct platform_device *dev)
 	dev->dev.platform_data = pdata;
 	priv = hcd_to_ehci_priv(hcd);
 	ehci = hcd_to_ehci(hcd);
+	priv->caps_offset = pdata->caps_offset;
+	if (device_property_present(&dev->dev, "cap-base-offset")) {
+		err = device_property_read_u32(&dev->dev, "cap-base-offset",
+					       &priv->caps_offset);
+		if (err)
+			goto err_put_clks;
+	}
+	priv->phy = devm_phy_optional_get(&dev->dev, "usb");
+	if (IS_ERR(priv->phy)) {
+		err = PTR_ERR(priv->phy);
+		goto err_put_clks;
+	}
 
 	if (pdata == &ehci_platform_defaults && dev->dev.of_node) {
 		if (of_property_read_bool(dev->dev.of_node, "big-endian-regs"))
@@ -508,6 +570,7 @@ static int __maybe_unused ehci_platform_resume(struct device *dev)
 }
 
 static const struct of_device_id vt8500_ehci_ids[] = {
+	{ .compatible = "mindspeed,comcerto1000-ehci" },
 	{ .compatible = "via,vt8500-ehci", },
 	{ .compatible = "wm,prizm-ehci", },
 	{ .compatible = "generic-ehci", },

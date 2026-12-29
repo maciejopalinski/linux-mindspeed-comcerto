@@ -1,7 +1,6 @@
 ## Minimal bring-up defconfig for the Genexis / Comcerto 1000 (ARM1136, ARMv6)
 ## Drop in arch/arm/configs/, then:  make comcerto1000_defconfig && make -j$(nproc) zImage dtbs
-## Goal: smallest kernel that reaches a shell. Networking/USB/etc. are OFF
-## on purpose — turn them back on as you bring up the gemac and peripherals.
+## Goal: small kernel that reaches a shell, with USB host support for bring-up.
 
 ## --- CPU family: ARMv6 only (this is what drops the other SoCs' drivers) ---
 CONFIG_ARCH_MULTI_V6=y
@@ -14,6 +13,10 @@ CONFIG_KERNEL_XZ=y
 ## --- our SoC drivers ---
 CONFIG_COMCERTO_IRQ=y
 CONFIG_COMCERTO_TIMER=y
+CONFIG_PHY_COMCERTO1000_USB=y
+CONFIG_USB=y
+CONFIG_USB_EHCI_HCD=y
+CONFIG_USB_EHCI_HCD_PLATFORM=y
 
 ## --- boot protocol: appended DTB (U-Boot here has no bootz/fdt) ---
 CONFIG_ARM_APPENDED_DTB=y
@@ -118,7 +121,6 @@ CONFIG_PRINTK_TIME=y
 ## --- strip the fat: everything below stays OFF for first boot ---
 # CONFIG_ARCH_MULTI_V7 is not set
 # CONFIG_MODULES is not set
-# CONFIG_USB_SUPPORT is not set
 # CONFIG_SOUND is not set
 # CONFIG_DRM is not set
 # CONFIG_FB is not set

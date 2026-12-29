@@ -66,6 +66,18 @@ config PHY_CAN_TRANSCEIVER
 	  functional modes using gpios and sets the attribute max link
 	  rate, for CAN drivers.
 
+config PHY_COMCERTO1000_USB
+	tristate "Mindspeed Comcerto 1000 USB PHY"
+	depends on ARCH_COMCERTO || COMPILE_TEST
+	depends on OF
+	select GENERIC_PHY
+	select MFD_SYSCON
+	help
+	  Enable support for the integrated USB PHY on Mindspeed Comcerto 1000.
+	  It configures the USB reference and AHB clocks and sequences the
+	  block resets and force-suspend control through the SoC syscon blocks.
+	  Use this with the Comcerto 1000 EHCI platform controller.
+
 config PHY_EYEQ5_ETH
 	tristate "Ethernet PHY Driver on EyeQ5"
 	depends on OF

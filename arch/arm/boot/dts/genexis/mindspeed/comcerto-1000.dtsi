@@ -70,11 +70,23 @@
 
 		/* OUTPUT +0x00, output-enable +0x04, INPUT +0x10. */
 		gpio0: gpio@10070000 {
-			compatible = "mindspeed,comcerto1000-gpio";
+			compatible = "mindspeed,comcerto1000-gpio", "syscon";
 			reg = <0x10070000 0x60>;
 			gpio-controller;
 			#gpio-cells = <2>;
 			status = "disabled";
+		};
+
+		clkctrl: syscon@100b0000 {
+			compatible = "syscon";
+			reg = <0x100b0000 0x108>;
+		};
+
+		usbphy: usb-phy {
+			compatible = "mindspeed,comcerto1000-usb-phy";
+			mindspeed,clock-syscon = <&clkctrl>;
+			mindspeed,gpio-syscon = <&gpio0>;
+			#phy-cells = <0>;
 		};
 
 		spi0: spi@10098000 {
@@ -141,9 +153,13 @@
 		};
 
 		usb0: usb@0f000000 {
-			compatible = "generic-ehci";
+			compatible = "mindspeed,comcerto1000-ehci", "generic-ehci";
 			reg = <0x0f000000 0x800000>;
 			interrupts = <5>;		/* IRQ_USB0 */
+			phys = <&usbphy>;
+			phy-names = "usb";
+			cap-base-offset = <0x100>;
+			has-transaction-translator;
 			status = "disabled";
 		};
 	};
