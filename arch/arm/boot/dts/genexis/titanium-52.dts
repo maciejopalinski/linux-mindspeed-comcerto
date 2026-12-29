@@ -25,6 +25,7 @@
 
 	leds {
 		compatible = "gpio-leds";
+		status = "disabled";
 
 		led-power {
 			label = "genexis:green:power";		// <<< VERIFY colour/pin
@@ -41,6 +42,7 @@
 
 	keys {
 		compatible = "gpio-keys-polled";
+		status = "disabled";
 		poll-interval = <100>;
 
 		button-0 {
@@ -122,7 +124,7 @@
 };
 
 &spi0 {
-	status = "okay";
+	status = "disabled";
 
 	/* Silicon Labs Si32260/61 dual ProSLIC — CONTROL ONLY via the
 	 * Silicon Labs ProSLIC API over SPI. TDM voice path omitted. */
@@ -131,6 +133,7 @@
 		reg = <0>;			// <<< VERIFY chip-select index
 		spi-max-frequency = <2000000>;	// <<< VERIFY
 		reset-gpios = <&gpio0 0 1>;	// <<< VERIFY pin (fxs_reset); 1=active-low
+		status = "disabled";
 	};
 };
 

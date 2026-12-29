@@ -68,13 +68,13 @@
 			status = "disabled";
 		};
 
-		/* Simple MMIO GPIO: OUTPUT +0x00, OE/dir +0x04, INPUT +0x10
-		 * (drivable by the generic bgpio helper). */
+		/* OUTPUT +0x00, output-enable +0x04, INPUT +0x10. */
 		gpio0: gpio@10070000 {
 			compatible = "mindspeed,comcerto1000-gpio";
 			reg = <0x10070000 0x60>;
 			gpio-controller;
 			#gpio-cells = <2>;
+			status = "disabled";
 		};
 
 		spi0: spi@10098000 {

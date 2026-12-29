@@ -300,6 +300,14 @@ config GPIO_CLPS711X
 	help
 	  Say yes here to support GPIO on CLPS711X SoCs.
 
+config GPIO_COMCERTO1000
+	tristate "Mindspeed Comcerto 1000 GPIO support"
+	depends on ARCH_COMCERTO || COMPILE_TEST
+	default y if ARCH_COMCERTO
+	select GPIO_GENERIC
+	help
+	  Say yes here to support GPIOs on the Mindspeed Comcerto 1000 SoC.
+
 config GPIO_DAVINCI
 	tristate "TI Davinci/Keystone GPIO support"
 	default y if ARCH_DAVINCI
