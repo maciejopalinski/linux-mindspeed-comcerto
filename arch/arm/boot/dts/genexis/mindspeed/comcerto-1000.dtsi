@@ -36,6 +36,15 @@
 		clock-frequency = <165000000>;
 	};
 
+	/* Bit clock and frame sync on the TDM pins. */
+	tdmclk: tdm-clock {
+		compatible = "mindspeed,comcerto1000-tdm-clock";
+		clocks = <&periph_clk>;
+		#clock-cells = <0>;
+		mindspeed,clock-syscon = <&clkctrl>;
+		mindspeed,gpio-syscon = <&gpio0>;
+	};
+
 	soc: soc {
 		compatible = "simple-bus";
 		#address-cells = <1>;
