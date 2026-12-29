@@ -240,6 +240,13 @@ config PCIE_MT7621
 	help
 	  This selects a driver for the MediaTek MT7621 PCIe Controller.
 
+config PCIE_COMCERTO1000
+	bool "Mindspeed Comcerto 1000 PCIe host controller"
+	depends on ARCH_COMCERTO && OF && PCI
+	select MFD_SYSCON
+	help
+	  Enable PCIe host support for the Mindspeed Comcerto 1000 SoC.
+
 config PCI_HYPERV_INTERFACE
 	tristate "Microsoft Hyper-V PCI Interface"
 	depends on ((X86 && X86_64) || ARM64) && HYPERV && PCI_MSI

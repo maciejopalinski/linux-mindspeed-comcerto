@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/pci/mindspeed,comcerto1000-pcie.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Mindspeed Comcerto 1000 PCIe host controller
+
+maintainers:
+  - Linux PCI maintainers <linux-pci@vger.kernel.org>
+
+description:
+  The Comcerto 1000 provides two PCIe root ports. Each port has a controller
+  register window and an indirect DMA-command window. The host uses shared
+  clock, GPIO strap, and PHY system-controller registers.
+
+properties:
+  compatible:
+    const: mindspeed,comcerto1000-pcie
+
+  reg:
+    minItems: 2
+    maxItems: 2
+
+  reg-names:
+    items:
+      - const: control
+      - const: command
+
+  mindspeed,port-id:
+    enum: [0, 1]
+
+  mindspeed,clock-syscon:
+    $ref: /schemas/types.yaml#/definitions/phandle
+
+  mindspeed,gpio-syscon:
+    $ref: /schemas/types.yaml#/definitions/phandle
+
+  mindspeed,phy-syscon:
+    $ref: /schemas/types.yaml#/definitions/phandle
+
+  device_type:
+    const: pci
+
+  "#address-cells":
+    const: 3
+
+  "#size-cells":
+    const: 2
+
+  bus-range:
+    minItems: 2
+    maxItems: 2
+
+  linux,pci-domain:
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  ranges:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - mindspeed,port-id
+  - mindspeed,clock-syscon
+  - mindspeed,gpio-syscon
+  - mindspeed,phy-syscon
+  - device_type
+  - "#address-cells"
+  - "#size-cells"
+  - bus-range
+  - ranges
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    / {
+      #address-cells = <1>;
+      #size-cells = <1>;
+
+      clkctrl: syscon@100b0000 {
+        compatible = "syscon";
+        reg = <0x100b0000 0x108>;
+      };
+
+      gpio0: gpio@10070000 {
+        compatible = "mindspeed,comcerto1000-gpio", "syscon";
+        reg = <0x10070000 0x60>;
+      };
+
+      pciephy: syscon@10060000 {
+        compatible = "syscon";
+        reg = <0x10060000 0x1000>;
+      };
+
+      soc {
+        #address-cells = <1>;
+        #size-cells = <1>;
+        ranges;
+
+        pcie@10010000 {
+          compatible = "mindspeed,comcerto1000-pcie";
+          reg = <0x10010000 0x2000>, <0x11400000 0x1000>;
+          reg-names = "control", "command";
+          mindspeed,port-id = <0>;
+          mindspeed,clock-syscon = <&clkctrl>;
+          mindspeed,gpio-syscon = <&gpio0>;
+          mindspeed,phy-syscon = <&pciephy>;
+          device_type = "pci";
+          #address-cells = <3>;
+          #size-cells = <2>;
+          bus-range = <0x00 0x7f>;
+          linux,pci-domain = <0>;
+          ranges = <0x02000000 0x0 0x40000000
+                    0x40000000 0x0 0x10000000>;
+        };
+      };
+    };
