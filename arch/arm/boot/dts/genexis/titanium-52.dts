@@ -71,9 +71,7 @@
 	status = "okay";
 };
 
-&pcie1 {
-	status = "okay";
-};
+/* Keep port 1 disabled until its initialization hang is understood. */
 
 /* GEMAC0 is the DSA master feeding the AR8328 switch. */
 &gemac0 {
