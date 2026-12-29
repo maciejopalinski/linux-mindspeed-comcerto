@@ -119,6 +119,10 @@
 			#size-cells = <0>;
 		};
 
+		/*
+		 * Keep disabled until a board provides a named "rx" interrupt
+		 * and verified, dedicated 0x3000-byte ARAM ring resource.
+		 */
 		gemac1: ethernet@10190000 {
 			compatible = "mindspeed,comcerto1000-gemac";
 			reg = <0x10190000 0x10000>;
