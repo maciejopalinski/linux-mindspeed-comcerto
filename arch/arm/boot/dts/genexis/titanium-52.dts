@@ -75,7 +75,8 @@
 
 /* Test the stock firmware's active GEMAC1/eth2 receive path as DSA master. */
 &gemac0 {
-	status = "disabled";
+	phy-mode = "rgmii-id";
+	status = "okay";
 };
 
 &gemac1 {
