@@ -1,3 +1,18 @@
 config COMCERTO1000_GEMAC
 	tristate "Mindspeed Comcerto 1000 GEMAC"
 	depends on OF && NETDEVICES
+
+config COMCERTO1000_MSP
+	tristate "Mindspeed Comcerto 1000 voice processor"
+	depends on OF && NETDEVICES
+	select FW_LOADER
+	select MFD_SYSCON
+	help
+	  Say Y here to run Mindspeed's voice firmware on the second ARM
+	  core of the Comcerto 1000. The firmware moves audio between the
+	  TDM bus and voice packets, and appears as network interface msp0.
+
+	  It needs the firmware file mindspeed/comcerto1000-msp.axf.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called msp-comcerto1000.

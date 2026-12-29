@@ -113,6 +113,7 @@ CONFIG_OF_MDIO=y
 
 ## --- our ethernet drivers (match your Kconfig symbols!) ---
 CONFIG_COMCERTO1000_GEMAC=y
+CONFIG_COMCERTO1000_MSP=y
 CONFIG_MDIO_COMCERTO1000=y
 
 ## --- DSA + the AR8328 switch (qca8k) ---

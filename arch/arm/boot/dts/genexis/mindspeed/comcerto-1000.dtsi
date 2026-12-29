@@ -60,7 +60,7 @@
 
 		/* One INTC, two 32-bit banks; hwirq flat 0..63 (bank0 0..31). */
 		intc: interrupt-controller@100a0000 {
-			compatible = "mindspeed,comcerto1000-intc";
+			compatible = "mindspeed,comcerto1000-intc", "syscon";
 			reg = <0x100a0000 0x200>;
 			interrupt-controller;
 			#interrupt-cells = <1>;
@@ -219,6 +219,21 @@
 			reg = <0x1019e000 0x400>;
 			#address-cells = <1>;
 			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		/* Second ARM core, for the voice firmware. Its RAM is the 8 MB
+		 * that the memory node leaves out; its queues are at the start
+		 * of ARAM, and reading them 1 MB higher takes a lock. */
+		msp: msp@80000000 {
+			compatible = "mindspeed,comcerto1000-msp";
+			reg = <0x80000000 0x800000>,
+			      <0x0a000000 0x6000>,
+			      <0x0a100000 0x6000>;
+			reg-names = "ram", "aram", "locks";
+			interrupts = <1>;		/* IRQ_PTP0 */
+			mindspeed,clock-syscon = <&clkctrl>;
+			mindspeed,intc-syscon = <&intc>;
 			status = "disabled";
 		};
 
