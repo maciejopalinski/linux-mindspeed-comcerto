@@ -99,13 +99,19 @@
 /* Keep port 1 disabled until its initialization hang is understood. */
 
 /* Test the stock firmware's active GEMAC1/eth2 receive path as DSA master. */
+/* The factory address is the WAN one; the stock firmware uses the next one for
+ * the LAN. */
 &gemac0 {
 	phy-mode = "rgmii-id";
+	nvmem-cells = <&factory_mac 0>;
+	nvmem-cell-names = "mac-address";
 	status = "okay";
 };
 
 &gemac1 {
 	phy-mode = "rgmii-id";
+	nvmem-cells = <&factory_mac 1>;
+	nvmem-cell-names = "mac-address";
 	status = "okay";
 };
 
@@ -237,7 +243,25 @@
 			partition@20000    { label = "JFFS2";         reg = <0x0020000 0x1e80000>; };
 			partition@1ea0000  { label = "Bootloader1";   reg = <0x1ea0000 0x0080000>; };
 			partition@1f20000  { label = "Bootloader2";   reg = <0x1f20000 0x0080000>; };
-			partition@1fa0000  { label = "UniqueParam";   reg = <0x1fa0000 0x0020000>; read-only; };
+			partition@1fa0000 {
+				label = "UniqueParam";
+				reg = <0x1fa0000 0x0020000>;
+				read-only;
+
+				/* Factory data as UCI text; this is the value of
+				 * usp.eth.ethaddr ("00:0f:94:xx:xx:xx"). */
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					factory_mac: mac-address@27 {
+						compatible = "mac-base";
+						reg = <0x27 0x11>;
+						#nvmem-cell-cells = <1>;
+					};
+				};
+			};
 			partition@1fc0000  { label = "BootloaderCFG"; reg = <0x1fc0000 0x0020000>; read-only; };
 			partition@1fe0000  { label = "SharedCFG";     reg = <0x1fe0000 0x0020000>; };
 		};

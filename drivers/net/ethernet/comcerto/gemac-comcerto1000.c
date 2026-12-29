@@ -26,10 +26,12 @@
 
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
+#include <linux/hex.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/of_net.h>
 #include <linux/platform_device.h>
@@ -525,6 +527,73 @@ static const struct net_device_ops c1k_netdev_ops = {
 	.ndo_validate_addr	= eth_validate_addr,
 };
 
+/* ---- MAC address ---- */
+
+/* Read a "mac-base" cell holding text like "00:11:22:33:44:55", which the
+ * generic helper does not handle. The cell argument is added to the address. */
+static int c1k_get_ascii_mac(struct device *dev, u8 *addr)
+{
+	char str[3 * ETH_ALEN] = "";
+	struct of_phandle_args args;
+	struct nvmem_cell *cell;
+	int index, ret;
+	size_t len;
+	void *buf;
+
+	cell = nvmem_cell_get(dev, "mac-address");
+	if (IS_ERR(cell))
+		return PTR_ERR(cell);
+	buf = nvmem_cell_read(cell, &len);
+	nvmem_cell_put(cell);
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
+
+	if (len == sizeof(str) - 1)
+		memcpy(str, buf, len);
+	kfree(buf);
+	if (!mac_pton(str, addr))
+		return -EINVAL;
+
+	index = of_property_match_string(dev->of_node, "nvmem-cell-names",
+					 "mac-address");
+	ret = of_parse_phandle_with_optional_args(dev->of_node, "nvmem-cells",
+						  "#nvmem-cell-cells", index,
+						  &args);
+	if (ret)
+		return ret;
+	of_node_put(args.np);
+	if (args.args_count)
+		eth_addr_add(addr, args.args[0]);
+
+	return is_valid_ether_addr(addr) ? 0 : -EINVAL;
+}
+
+static int c1k_set_mac(struct net_device *ndev, struct device *dev)
+{
+	u8 addr[ETH_ALEN];
+	int ret;
+
+	ret = of_get_ethdev_address(dev->of_node, ndev);
+	if (!ret)
+		return 0;
+
+	ret = c1k_get_ascii_mac(dev, addr);
+	/* The flash may not be there yet, but do not wait for it forever. */
+	if (ret == -EPROBE_DEFER)
+		ret = driver_deferred_probe_check_state(dev);
+	if (ret == -EPROBE_DEFER)
+		return ret;
+	if (ret) {
+		eth_hw_addr_random(ndev);
+		dev_warn(dev, "no MAC address (%d), using random %pM\n", ret,
+			 ndev->dev_addr);
+		return 0;
+	}
+
+	eth_hw_addr_set(ndev, addr);
+	return 0;
+}
+
 static int c1k_gemac_probe(struct platform_device *pdev)
 {
 	struct net_device *ndev;
@@ -562,9 +631,9 @@ static int c1k_gemac_probe(struct platform_device *pdev)
 	if (gp->rx_irq < 0)
 		return gp->rx_irq;
 
-	ret = of_get_ethdev_address(pdev->dev.of_node, ndev);
+	ret = c1k_set_mac(ndev, &pdev->dev);
 	if (ret)
-		eth_hw_addr_random(ndev);
+		return ret;
 
 	ndev->netdev_ops = &c1k_netdev_ops;
 	/* allow the DSA conduit MTU (1500 + 2-byte QCA tag); the MAC accepts up
