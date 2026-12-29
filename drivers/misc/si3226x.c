@@ -3,8 +3,9 @@
  * Silicon Labs Si3226x dual-channel ProSLIC (telephone line interface)
  *
  * Take the chip out of reset, check that both channels answer, then load the
- * chip patch and the board's line settings from a firmware file. The converter
- * that makes the line voltage is never started, so the lines stay unpowered.
+ * chip patch and the board's line settings from a firmware file. The lines stay
+ * unpowered until line_power is written: that starts the converter (about 60 V,
+ * made by channel 1 for both lines), calibrates and activates the lines.
  *
  * Register access is a control byte, the register number and the data byte,
  * with chip select released after every byte. The chip's RAM (coefficients,
@@ -24,16 +25,22 @@
 #include <linux/math.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/spi/spi.h>
+#include <linux/sysfs.h>
+#include <linux/workqueue.h>
 
 #define SI3226X_CHANNELS	2
 
 /* Control byte; the channel number goes in bits 4-0, bit-reversed */
 #define SI3226X_CTRL_REG	BIT(5)
 #define SI3226X_CTRL_READ	BIT(6)
+#define SI3226X_CTRL_ALL	BIT(7)	/* write to all channels */
 
 #define SI3226X_ID		0
 #define SI3226X_ID_REV		GENMASK(2, 0)
+#define SI3226X_RESET		1
+#define SI3226X_RESET_ALL	0x03
 #define SI3226X_MSTRSTAT	3
 #define SI3226X_MSTRSTAT_OK	0x1f	/* clocks present, PLL locked */
 #define SI3226X_RAMSTAT		4
@@ -51,13 +58,22 @@
 
 #define SI3226X_PCMMODE		11	/* first of the PCM registers, 11-15 */
 #define SI3226X_CALR0		26	/* calibration, 26-29 */
-#define SI3226X_LINEFEED	30	/* line state, 0 is open */
+#define SI3226X_CALR3_START	BIT(7)	/* clears when done */
+#define SI3226X_LINEFEED	30	/* requested state in 2-0, actual in 6-4 */
+#define SI3226X_LINEFEED_OPEN	0
+#define SI3226X_LINEFEED_ACTIVE	1
+#define SI3226X_LCRRTP		34
+#define SI3226X_LCRRTP_OFFHOOK	BIT(1)
+#define SI3226X_ENHANCE		47
 #define SI3226X_JMPEN		81	/* patch enable */
 #define SI3226X_JMP_LO		82	/* patch entry points, 8 x 16 bits */
 #define SI3226X_USERMODE	126	/* bit 0: protected locations unlocked */
 
 #define SI3226X_RAM_VBAT	3	/* measured line voltage */
 #define SI3226X_VBAT_PER_MV	1074
+#define SI3226X_VBAT_SHORT_MV	30000	/* less than this after 500 ms: short */
+#define SI3226X_VBAT_MIN_MV	54000
+#define SI3226X_VBAT_MAX_MV	66000
 #define SI3226X_VBAT_OFF_MV	10000	/* uncalibrated, so allow some offset */
 #define SI3226X_RAM_PATCHID	448
 #define SI3226X_RAM_PATCH_ADDR	1358	/* patch word number << 19 */
@@ -65,20 +81,27 @@
 #define SI3226X_RAM_JMP_HI	1597	/* patch entry points, 8 x 13 bits */
 /* The stock firmware starts the converter through these */
 #define SI3226X_RAM_PD_DCDC	1538	/* converter power-down */
+#define SI3226X_PD_DCDC_OFF	0x900000	/* also the reset value */
+#define SI3226X_PD_DCDC_PREPARE	0x700000
+#define SI3226X_PD_DCDC_ON	0x600000
 #define SI3226X_RAM_DCDC_1	1548
 #define SI3226X_RAM_DCDC_2	1551
 #define SI3226X_RAM_DCDC_3	1555
 
+#define SI3226X_CONVERTER_CHAN	1
+#define SI3226X_POLL_MS		50
+
 #define SI3226X_REV_C		3
 #define SI3226X_FIRMWARE	"silabs/si3226x-revc.bin"
-#define SI3226X_FW_MAGIC	"SI3226X1"
+#define SI3226X_FW_MAGIC	"SI3226X2"
 #define SI3226X_FW_JUMPS	16
 #define SI3226X_PATCH_WORDS	1024
 
 /*
  * The header is followed by the patch words (__le32), the entry points
  * (__le16, the first 8 go to registers and the rest to RAM), then the RAM
- * values that belong to the patch and the line settings (si3226x_fw_value).
+ * values that belong to the patch, the general settings and the line settings
+ * (si3226x_fw_value). The line settings must wait until after calibration.
  */
 struct si3226x_fw_header {
 	char magic[8];
@@ -86,8 +109,9 @@ struct si3226x_fw_header {
 	__le16 words;
 	__le16 patch_values;
 	__le16 settings;
+	__le16 line_settings;
 	u8 revision;
-	u8 reserved;
+	u8 reserved[3];
 	__le32 crc;		/* of everything after the header */
 } __packed;
 
@@ -104,6 +128,7 @@ struct si3226x_fw {
 	const __le16 *jumps;
 	const struct si3226x_fw_value *patch_values;
 	const struct si3226x_fw_value *settings;
+	const struct si3226x_fw_value *line_settings;
 };
 
 struct si3226x {
@@ -111,6 +136,13 @@ struct si3226x {
 	struct gpio_desc *reset;
 	struct clk *pclk;
 	u8 revision;
+	struct mutex lock;		/* chip access after probe, and below */
+	struct delayed_work poll;
+	struct si3226x_fw_value *line_settings;
+	unsigned int num_line_settings;
+	bool ready;			/* patch and settings loaded */
+	bool powered;
+	bool offhook[SI3226X_CHANNELS];
 	u8 buf[3] ____cacheline_aligned;
 };
 
@@ -390,9 +422,9 @@ static u32 si3226x_readback_mask(const struct si3226x_fw_value *set)
 }
 
 static int si3226x_load_settings(struct si3226x *slic, unsigned int chan,
-				 const struct si3226x_fw *fw)
+				 const struct si3226x_fw_value *settings,
+				 unsigned int count)
 {
-	unsigned int count = le16_to_cpu(fw->hdr->settings);
 	struct device *dev = &slic->spi->dev;
 	const struct si3226x_fw_value *set;
 	unsigned int i, bad = 0;
@@ -400,7 +432,7 @@ static int si3226x_load_settings(struct si3226x *slic, unsigned int chan,
 	u32 val;
 	u8 byte;
 
-	for (i = 0, set = fw->settings; !ret && i < count; i++, set++) {
+	for (i = 0, set = settings; !ret && i < count; i++, set++) {
 		if (set->chan != chan)
 			continue;
 		if (set->ram)
@@ -412,7 +444,7 @@ static int si3226x_load_settings(struct si3226x *slic, unsigned int chan,
 					    le32_to_cpu(set->val));
 	}
 
-	for (i = 0, set = fw->settings; !ret && i < count; i++, set++) {
+	for (i = 0, set = settings; !ret && i < count; i++, set++) {
 		if (set->chan != chan)
 			continue;
 		if (set->ram) {
@@ -466,7 +498,7 @@ static bool si3226x_value_ok(const struct si3226x_fw_value *set)
 static int si3226x_parse_fw(const struct firmware *file, struct si3226x_fw *fw)
 {
 	const struct si3226x_fw_header *hdr = (const void *)file->data;
-	unsigned int words, patch_values, settings, i;
+	unsigned int words, patch_values, settings, line_settings, i;
 
 	if (file->size < sizeof(*hdr) ||
 	    memcmp(hdr->magic, SI3226X_FW_MAGIC, sizeof(hdr->magic)) ||
@@ -476,10 +508,12 @@ static int si3226x_parse_fw(const struct firmware *file, struct si3226x_fw *fw)
 	words = le16_to_cpu(hdr->words);
 	patch_values = le16_to_cpu(hdr->patch_values);
 	settings = le16_to_cpu(hdr->settings);
+	line_settings = le16_to_cpu(hdr->line_settings);
 	if (words > SI3226X_PATCH_WORDS ||
 	    file->size != sizeof(*hdr) + words * sizeof(*fw->words) +
 			  SI3226X_FW_JUMPS * sizeof(*fw->jumps) +
-			  (patch_values + settings) * sizeof(*fw->settings) ||
+			  (patch_values + settings + line_settings) *
+			  sizeof(*fw->settings) ||
 	    (crc32_le(~0, file->data + sizeof(*hdr),
 		      file->size - sizeof(*hdr)) ^ ~0) != le32_to_cpu(hdr->crc))
 		return -EINVAL;
@@ -489,12 +523,23 @@ static int si3226x_parse_fw(const struct firmware *file, struct si3226x_fw *fw)
 	fw->jumps = (const void *)(fw->words + words);
 	fw->patch_values = (const void *)(fw->jumps + SI3226X_FW_JUMPS);
 	fw->settings = fw->patch_values + patch_values;
+	fw->line_settings = fw->settings + settings;
 
-	for (i = 0; i < patch_values + settings; i++)
+	for (i = 0; i < patch_values + settings + line_settings; i++)
 		if (!si3226x_value_ok(&fw->patch_values[i]))
 			return -EINVAL;
 
 	return 0;
+}
+
+static int si3226x_read_vbat(struct si3226x *slic, unsigned int chan, int *mv)
+{
+	u32 raw;
+	int ret;
+
+	ret = si3226x_ram_read(slic, chan, SI3226X_RAM_VBAT, &raw);
+	*mv = sign_extend32(raw, 28) / SI3226X_VBAT_PER_MV;
+	return ret;
 }
 
 static int si3226x_check_unpowered(struct si3226x *slic, unsigned int chan,
@@ -503,17 +548,16 @@ static int si3226x_check_unpowered(struct si3226x *slic, unsigned int chan,
 	struct device *dev = &slic->spi->dev;
 	u8 linefeed;
 	int ret, mv;
-	u32 val, raw;
+	u32 val;
 
 	ret = si3226x_read(slic, chan, SI3226X_LINEFEED, &linefeed);
 	if (!ret)
 		ret = si3226x_ram_read(slic, chan, SI3226X_RAM_PD_DCDC, &val);
 	if (!ret)
-		ret = si3226x_ram_read(slic, chan, SI3226X_RAM_VBAT, &raw);
+		ret = si3226x_read_vbat(slic, chan, &mv);
 	if (ret)
 		return ret;
 
-	mv = sign_extend32(raw, 28) / SI3226X_VBAT_PER_MV;
 	if (linefeed || val != pd_dcdc || abs(mv) > SI3226X_VBAT_OFF_MV) {
 		dev_err(dev, "channel %u: line is not off (state %#04x, converter %#x, %d mV)\n",
 			chan, linefeed, val, mv);
@@ -549,6 +593,16 @@ static int si3226x_setup(struct si3226x *slic)
 	if (ret)
 		dev_err(dev, "%s is not valid\n", SI3226X_FIRMWARE);
 
+	if (!ret) {
+		slic->num_line_settings = le16_to_cpu(fw.hdr->line_settings);
+		slic->line_settings = devm_kmemdup_array(dev, fw.line_settings,
+							 slic->num_line_settings,
+							 sizeof(*fw.line_settings),
+							 GFP_KERNEL);
+		if (!slic->line_settings)
+			ret = -ENOMEM;
+	}
+
 	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++) {
 		ret = si3226x_unlock(slic, chan, true);
 		if (!ret)
@@ -557,7 +611,8 @@ static int si3226x_setup(struct si3226x *slic)
 		if (!ret)
 			ret = si3226x_load_patch(slic, chan, &fw);
 		if (!ret)
-			ret = si3226x_load_settings(slic, chan, &fw);
+			ret = si3226x_load_settings(slic, chan, fw.settings,
+						    le16_to_cpu(fw.hdr->settings));
 		if (!ret)
 			ret = si3226x_check_unpowered(slic, chan, pd_dcdc,
 						      le32_to_cpu(fw.hdr->patch_id));
@@ -568,8 +623,330 @@ static int si3226x_setup(struct si3226x *slic)
 	}
 
 	release_firmware(file);
+	slic->ready = !ret;
 	return ret;
 }
+
+static int si3226x_unlock_all(struct si3226x *slic, bool unlock)
+{
+	int ret = 0, err;
+	unsigned int chan;
+
+	for (chan = 0; chan < SI3226X_CHANNELS; chan++) {
+		err = si3226x_unlock(slic, chan, unlock);
+		ret = ret ?: err;
+	}
+	return ret;
+}
+
+static int si3226x_cal_start(struct si3226x *slic, unsigned int chan,
+			     u8 cal0, u8 cal1, u8 cal2)
+{
+	int ret;
+
+	ret = si3226x_write(slic, chan, SI3226X_CALR0, cal0);
+	if (!ret)
+		ret = si3226x_write(slic, chan, SI3226X_CALR0 + 1, cal1);
+	if (!ret)
+		ret = si3226x_write(slic, chan, SI3226X_CALR0 + 2, cal2);
+	if (!ret)
+		ret = si3226x_write(slic, chan, SI3226X_CALR0 + 3,
+				    SI3226X_CALR3_START);
+	return ret;
+}
+
+static int si3226x_cal_wait(struct si3226x *slic, unsigned int chan)
+{
+	int ret, err;
+	u8 val;
+
+	ret = read_poll_timeout(si3226x_read, err,
+				err || !(val & SI3226X_CALR3_START),
+				10000, 3000000, true, slic, chan,
+				SI3226X_CALR0 + 3, &val);
+	if (ret)
+		dev_err(&slic->spi->dev, "channel %u: calibration timed out\n",
+			chan);
+	return err ?: ret;
+}
+
+static int si3226x_calibrate_all(struct si3226x *slic, u8 cal1, u8 cal2)
+{
+	unsigned int chan;
+	int ret = 0;
+
+	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++)
+		ret = si3226x_cal_start(slic, chan, 0, cal1, cal2);
+	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++)
+		ret = si3226x_cal_wait(slic, chan);
+	return ret;
+}
+
+static int si3226x_converter_on(struct si3226x *slic)
+{
+	const unsigned int chan = SI3226X_CONVERTER_CHAN;
+	struct device *dev = &slic->spi->dev;
+	int i, ret, mv = 0;
+
+	ret = si3226x_ram_write(slic, chan, SI3226X_RAM_DCDC_1, 0x800000);
+	if (!ret)
+		ret = si3226x_ram_write(slic, chan, SI3226X_RAM_PD_DCDC,
+					SI3226X_PD_DCDC_PREPARE);
+	if (!ret)
+		ret = si3226x_ram_write(slic, chan, SI3226X_RAM_DCDC_3, 0x100000);
+	if (ret)
+		return ret;
+	usleep_range(10000, 11000);
+	ret = si3226x_ram_write(slic, chan, SI3226X_RAM_PD_DCDC,
+				SI3226X_PD_DCDC_ON);
+
+	for (i = 0; !ret && i < 50; i++) {
+		usleep_range(10000, 11000);
+		ret = si3226x_read_vbat(slic, chan, &mv);
+		if (!ret && mv > SI3226X_VBAT_MAX_MV)
+			break;
+	}
+	if (!ret && mv >= SI3226X_VBAT_SHORT_MV && mv <= SI3226X_VBAT_MAX_MV) {
+		ret = si3226x_ram_write(slic, chan, SI3226X_RAM_DCDC_2, 0);
+		msleep(50);
+		for (i = 0; !ret && i < 50; i++) {
+			ret = si3226x_read_vbat(slic, chan, &mv);
+			if (!ret && mv >= SI3226X_VBAT_MIN_MV)
+				break;
+			usleep_range(10000, 11000);
+		}
+	}
+	if (ret)
+		return ret;
+	if (mv < SI3226X_VBAT_MIN_MV || mv > SI3226X_VBAT_MAX_MV) {
+		dev_err(dev, "line voltage is wrong: %d mV\n", mv);
+		return -EIO;
+	}
+
+	dev_info(dev, "line voltage %d mV\n", mv);
+	return 0;
+}
+
+static int si3226x_power_off(struct si3226x *slic)
+{
+	const unsigned int conv = SI3226X_CONVERTER_CHAN;
+	int ret, err, mv = 0;
+	unsigned int chan;
+	u32 val = 0;
+
+	slic->powered = false;
+
+	/* Go on after an error, the converter is what matters. */
+	for (chan = 0; chan < SI3226X_CHANNELS; chan++) {
+		si3226x_write(slic, chan, SI3226X_LINEFEED,
+			      SI3226X_LINEFEED_OPEN);
+		slic->offhook[chan] = false;
+	}
+	si3226x_unlock(slic, conv, true);
+	ret = si3226x_ram_write(slic, conv, SI3226X_RAM_PD_DCDC,
+				SI3226X_PD_DCDC_OFF);
+	if (!ret)
+		ret = si3226x_ram_read(slic, conv, SI3226X_RAM_PD_DCDC, &val);
+	if (!ret && val != SI3226X_PD_DCDC_OFF)
+		ret = -EIO;
+	err = si3226x_unlock_all(slic, false);
+	if (!ret)
+		ret = err;
+
+	if (ret) {
+		/* Reset stops the converter for certain, but loses the setup. */
+		gpiod_set_value_cansleep(slic->reset, 1);
+		slic->ready = false;
+		dev_err(&slic->spi->dev, "power-off failed (%d), chip put in reset\n",
+			ret);
+		return ret;
+	}
+
+	msleep(100);
+	si3226x_read_vbat(slic, conv, &mv);
+	dev_info(&slic->spi->dev, "lines off (%d mV)\n", mv);
+	return 0;
+}
+
+static int si3226x_power_on(struct si3226x *slic)
+{
+	unsigned int chan;
+	int ret;
+
+	if (!slic->ready)
+		return -ENODEV;
+
+	/*
+	 * Same order as the stock firmware. The protected locations have to be
+	 * locked again before anything is calibrated or activated.
+	 */
+	ret = si3226x_unlock_all(slic, true);
+	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++) {
+		ret = si3226x_write(slic, chan, SI3226X_LINEFEED,
+				    SI3226X_LINEFEED_OPEN);
+		if (!ret)
+			ret = si3226x_write(slic, chan, SI3226X_ENHANCE, 0);
+	}
+	if (!ret)
+		ret = si3226x_unlock_all(slic, false);
+	if (!ret)
+		ret = si3226x_calibrate_all(slic, 0, 0x01);
+	if (!ret)
+		ret = si3226x_unlock(slic, SI3226X_CONVERTER_CHAN, true);
+	if (!ret)
+		ret = si3226x_converter_on(slic);
+	if (!ret)
+		ret = si3226x_unlock(slic, SI3226X_CONVERTER_CHAN, false);
+	if (!ret)
+		ret = si3226x_calibrate_all(slic, 0xc0, 0x18);
+	if (!ret)
+		ret = si3226x_unlock_all(slic, true);
+	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++) {
+		ret = si3226x_write(slic, chan, SI3226X_ENHANCE, 0x10);
+		if (!ret)
+			ret = si3226x_write(slic, chan, 46, 0x04);
+	}
+	if (!ret)
+		ret = si3226x_unlock_all(slic, false);
+
+	/*
+	 * The stock firmware calibrates the longitudinal balance here, with
+	 * the line active. That resets the Titanium-52, and only hum rejection
+	 * depends on it, so leave the balance at its default.
+	 */
+	if (!ret)
+		ret = si3226x_unlock_all(slic, true);
+	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++)
+		ret = si3226x_load_settings(slic, chan, slic->line_settings,
+					    slic->num_line_settings);
+	if (!ret)
+		ret = si3226x_unlock_all(slic, false);
+	if (!ret)
+		ret = si3226x_calibrate_all(slic, 0x40, 0);
+
+	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++)
+		ret = si3226x_write(slic, chan, SI3226X_LINEFEED,
+				    SI3226X_LINEFEED_ACTIVE);
+	if (ret) {
+		dev_err(&slic->spi->dev, "power-on failed: %d\n", ret);
+		si3226x_power_off(slic);
+		return ret;
+	}
+
+	slic->powered = true;
+	schedule_delayed_work(&slic->poll, msecs_to_jiffies(SI3226X_POLL_MS));
+	return 0;
+}
+
+/* Watch the line voltage and the hook state while the lines are powered. */
+static void si3226x_poll(struct work_struct *work)
+{
+	struct si3226x *slic = container_of(work, struct si3226x, poll.work);
+	static const char * const names[] = { "offhook0", "offhook1" };
+	struct device *dev = &slic->spi->dev;
+	unsigned int chan;
+	int ret, mv = 0;
+	u8 val;
+
+	guard(mutex)(&slic->lock);
+	if (!slic->powered)
+		return;
+
+	ret = si3226x_read_vbat(slic, SI3226X_CONVERTER_CHAN, &mv);
+	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++) {
+		bool offhook;
+
+		ret = si3226x_read(slic, chan, SI3226X_LCRRTP, &val);
+		offhook = val & SI3226X_LCRRTP_OFFHOOK;
+		if (ret || offhook == slic->offhook[chan])
+			continue;
+		slic->offhook[chan] = offhook;
+		dev_dbg(dev, "channel %u: %s-hook\n", chan,
+			offhook ? "off" : "on");
+		sysfs_notify(&dev->kobj, NULL, names[chan]);
+	}
+
+	if (ret || mv < SI3226X_VBAT_SHORT_MV || mv > SI3226X_VBAT_MAX_MV) {
+		dev_err(dev, "line fault (%d mV, error %d), turning off\n",
+			mv, ret);
+		si3226x_power_off(slic);
+		sysfs_notify(&dev->kobj, NULL, "line_power");
+		return;
+	}
+
+	schedule_delayed_work(&slic->poll, msecs_to_jiffies(SI3226X_POLL_MS));
+}
+
+static ssize_t line_power_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct si3226x *slic = dev_get_drvdata(dev);
+
+	guard(mutex)(&slic->lock);
+	return sysfs_emit(buf, "%d\n", slic->powered);
+}
+
+static ssize_t line_power_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct si3226x *slic = dev_get_drvdata(dev);
+	bool on;
+	int ret;
+
+	ret = kstrtobool(buf, &on);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&slic->lock);
+	if (on != slic->powered)
+		ret = on ? si3226x_power_on(slic) : si3226x_power_off(slic);
+	return ret ?: count;
+}
+static DEVICE_ATTR_RW(line_power);
+
+static ssize_t line_voltage_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct si3226x *slic = dev_get_drvdata(dev);
+	int ret, mv;
+
+	guard(mutex)(&slic->lock);
+	if (!slic->ready)
+		return -ENODEV;
+	ret = si3226x_read_vbat(slic, SI3226X_CONVERTER_CHAN, &mv);
+	return ret ?: sysfs_emit(buf, "%d\n", mv);
+}
+static DEVICE_ATTR_RO(line_voltage);
+
+static ssize_t offhook0_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct si3226x *slic = dev_get_drvdata(dev);
+
+	guard(mutex)(&slic->lock);
+	return sysfs_emit(buf, "%d\n", slic->offhook[0]);
+}
+static DEVICE_ATTR_RO(offhook0);
+
+static ssize_t offhook1_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct si3226x *slic = dev_get_drvdata(dev);
+
+	guard(mutex)(&slic->lock);
+	return sysfs_emit(buf, "%d\n", slic->offhook[1]);
+}
+static DEVICE_ATTR_RO(offhook1);
+
+static struct attribute *si3226x_attrs[] = {
+	&dev_attr_line_power.attr,
+	&dev_attr_line_voltage.attr,
+	&dev_attr_offhook0.attr,
+	&dev_attr_offhook1.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(si3226x);
 
 static int si3226x_probe(struct spi_device *spi)
 {
@@ -577,12 +954,17 @@ static int si3226x_probe(struct spi_device *spi)
 	struct si3226x *slic;
 	unsigned int chan;
 	int ret;
+	u8 val;
 
 	slic = devm_kzalloc(dev, sizeof(*slic), GFP_KERNEL);
 	if (!slic)
 		return -ENOMEM;
 	slic->spi = spi;
 	spi_set_drvdata(spi, slic);
+	INIT_DELAYED_WORK(&slic->poll, si3226x_poll);
+	ret = devm_mutex_init(dev, &slic->lock);
+	if (ret)
+		return ret;
 
 	slic->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(slic->reset))
@@ -598,6 +980,12 @@ static int si3226x_probe(struct spi_device *spi)
 	fsleep(1000);
 	gpiod_set_value_cansleep(slic->reset, 0);
 	msleep(250);
+
+	val = SI3226X_RESET_ALL;
+	ret = si3226x_xfer(slic, SI3226X_CTRL_ALL, 0, SI3226X_RESET, &val);
+	if (ret)
+		goto err_reset;
+	msleep(500);
 
 	for (chan = 0; chan < SI3226X_CHANNELS; chan++) {
 		ret = si3226x_check_channel(slic, chan);
@@ -620,6 +1008,12 @@ static void si3226x_remove(struct spi_device *spi)
 {
 	struct si3226x *slic = spi_get_drvdata(spi);
 
+	scoped_guard(mutex, &slic->lock) {
+		if (slic->powered)
+			si3226x_power_off(slic);
+		slic->ready = false;
+	}
+	cancel_delayed_work_sync(&slic->poll);
 	gpiod_set_value_cansleep(slic->reset, 1);
 }
 
@@ -638,15 +1032,17 @@ MODULE_DEVICE_TABLE(spi, si3226x_id);
 static struct spi_driver si3226x_driver = {
 	.probe		= si3226x_probe,
 	.remove		= si3226x_remove,
+	.shutdown	= si3226x_remove,
 	.id_table	= si3226x_id,
 	.driver		= {
 		.name		= "si3226x",
 		.of_match_table	= si3226x_of_match,
+		.dev_groups	= si3226x_groups,
 		.probe_type	= PROBE_PREFER_ASYNCHRONOUS,
 	},
 };
 module_spi_driver(si3226x_driver);
 
-MODULE_DESCRIPTION("Silicon Labs Si3226x ProSLIC control interface");
+MODULE_DESCRIPTION("Silicon Labs Si3226x ProSLIC telephone line interface");
 MODULE_FIRMWARE(SI3226X_FIRMWARE);
 MODULE_LICENSE("GPL");

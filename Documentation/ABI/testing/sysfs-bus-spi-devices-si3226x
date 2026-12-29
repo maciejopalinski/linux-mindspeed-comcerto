@@ -1,0 +1,24 @@
+What:		/sys/bus/spi/devices/.../line_power
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	linux-kernel@vger.kernel.org
+Description:
+		(RW) Write 1 to start the line voltage converter (about 60 V),
+		calibrate and activate both phone lines, 0 to turn them off.
+		The lines are off after boot. Reads 0 and can be polled if the
+		driver turned them off because the voltage was wrong.
+
+What:		/sys/bus/spi/devices/.../line_voltage
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	linux-kernel@vger.kernel.org
+Description:
+		(RO) Converter voltage measured by the chip, in millivolts.
+
+What:		/sys/bus/spi/devices/.../offhook0
+What:		/sys/bus/spi/devices/.../offhook1
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	linux-kernel@vger.kernel.org
+Description:
+		(RO) 1 if the phone on this line is off-hook. Can be polled.
