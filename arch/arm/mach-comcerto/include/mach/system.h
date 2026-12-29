@@ -34,6 +34,9 @@ static inline void arch_idle(void)
 
 static inline void arch_reset(char mode, const char *cmd)
 {
+	/* use watch dog timer to reset the board */
+	__raw_writel(0x1, COMCERTO_TIMER_WDT_CONTROL);
+	__raw_writel(0x1, COMCERTO_TIMER_WDT_HIGH_BOUND);
 }
 
 #endif /* __ASM_ARCH_SYSTEM_H */

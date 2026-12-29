@@ -88,4 +88,7 @@
 #define APB_VADDR_BASE			0xfc000000	/* VA of IO on APB bus */
 
 #define APB_VADDR(x)            ((x) - COMCERTO_AHB_APB_BASE + APB_VADDR_BASE)
+
+#include <mach/comcerto-1000/timer.h>
+
 #endif
