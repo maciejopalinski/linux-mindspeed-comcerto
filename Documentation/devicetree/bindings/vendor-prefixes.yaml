@@ -1111,6 +1111,8 @@ patternProperties:
     description: Changzhou Milianke Electronic Technology Co., Ltd
   "^milkv,.*":
     description: MilkV Technology Co., Ltd
+  "^mindspeed,.*":
+    description: Mindspeed Technologies, Inc.
   "^miniand,.*":
     description: Miniand Tech
   "^minix,.*":

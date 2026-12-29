@@ -50,6 +50,7 @@ properties:
               - brcm,bcm7435-ehci
               - hpe,gxp-ehci
               - ibm,476gtr-ehci
+              - mindspeed,comcerto1000-ehci
               - nxp,lpc1850-ehci
               - qca,ar7100-ehci
               - rockchip,rk3588-ehci
@@ -138,6 +139,12 @@ properties:
     $ref: /schemas/types.yaml#/definitions/flag
     description:
       Set this flag to force EHCI reset after resume.
+
+  cap-base-offset:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Offset from the start of the controller register resource to the EHCI
+      capability registers.
 
   spurious-oc:
     $ref: /schemas/types.yaml#/definitions/flag

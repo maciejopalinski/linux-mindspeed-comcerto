@@ -15,7 +15,9 @@ maintainers:
 
 properties:
   compatible:
-    const: mindspeed,comcerto1000-gpio
+    items:
+      - const: mindspeed,comcerto1000-gpio
+      - const: syscon
 
   reg:
     maxItems: 1
@@ -39,7 +41,7 @@ additionalProperties: false
 examples:
   - |
     gpio@10070000 {
-        compatible = "mindspeed,comcerto1000-gpio";
+        compatible = "mindspeed,comcerto1000-gpio", "syscon";
         reg = <0x10070000 0x60>;
         gpio-controller;
         #gpio-cells = <2>;
