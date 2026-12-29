@@ -28,10 +28,12 @@
 #include <linux/etherdevice.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_net.h>
 #include <linux/platform_device.h>
+#include <linux/timer.h>
 
 /* ---- block offsets within the EMAC region (base = 0x100d0000) ---- */
 #define GEM_IP			0xE000	/* Cadence GEM core (== 0x100de000) */
@@ -152,6 +154,8 @@ struct c1k_gemac {
 	u32			tx_len[TX_RING];
 
 	struct napi_struct	napi;
+	struct timer_list	tx_timer;
+	bool			tx_timer_active;
 	int			rx_irq;
 };
 
@@ -291,6 +295,17 @@ static void c1k_tx_reclaim(struct c1k_gemac *gp)
 		netif_wake_queue(gp->ndev);
 }
 
+static void c1k_tx_timer(struct timer_list *timer)
+{
+	struct c1k_gemac *gp = timer_container_of(gp, timer, tx_timer);
+
+	netif_tx_lock(gp->ndev);
+	c1k_tx_reclaim(gp);
+	if (READ_ONCE(gp->tx_timer_active) && gp->tx_head != gp->tx_tail)
+		mod_timer(&gp->tx_timer, jiffies + 1);
+	netif_tx_unlock(gp->ndev);
+}
+
 /* ---- TX ---- */
 static netdev_tx_t c1k_xmit(struct sk_buff *skb, struct net_device *ndev)
 {
@@ -328,6 +343,7 @@ static netdev_tx_t c1k_xmit(struct sk_buff *skb, struct net_device *ndev)
 	gp->tx_head++;
 	ndev->stats.tx_packets++;
 	ndev->stats.tx_bytes += skb->len;
+	mod_timer(&gp->tx_timer, jiffies + 1);
 	return NETDEV_TX_OK;
 }
 
@@ -337,9 +353,10 @@ static int c1k_poll(struct napi_struct *napi, int budget)
 	struct c1k_gemac *gp = container_of(napi, struct c1k_gemac, napi);
 	int done = 0;
 
-	/* reclaim completed TX on RX activity too, so a stopped TX queue is
-	 * woken even when xmit isn't being called (single CPU: no TX/poll race) */
+	/* Reclaim on RX activity as well as the TX timer. */
+	netif_tx_lock(gp->ndev);
 	c1k_tx_reclaim(gp);
+	netif_tx_unlock(gp->ndev);
 
 	while (done < budget) {
 		u32 i = gp->rx_clean % RX_RING;
@@ -413,6 +430,8 @@ static int c1k_open(struct net_device *ndev)
 
 	napi_enable(&gp->napi);
 	c1k_hw_init(gp);
+	timer_setup(&gp->tx_timer, c1k_tx_timer, 0);
+	WRITE_ONCE(gp->tx_timer_active, true);
 	netif_start_queue(ndev);
 	netif_carrier_on(ndev);		/* fixed link to the switch CPU port */
 	return 0;
@@ -424,6 +443,10 @@ static int c1k_stop(struct net_device *ndev)
 	int i;
 
 	netif_stop_queue(ndev);
+	netif_tx_lock(ndev);
+	WRITE_ONCE(gp->tx_timer_active, false);
+	netif_tx_unlock(ndev);
+	timer_shutdown_sync(&gp->tx_timer);
 	napi_disable(&gp->napi);
 
 	/* disable RX/TX, preserve the MDIO MPE bit */
