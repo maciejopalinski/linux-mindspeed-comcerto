@@ -2,7 +2,7 @@
 /*
  * Mindspeed Comcerto 1000 TDM bus clock
  *
- * A 32-bit accumulator divides the AHB clock down to the TDM bit clock, and a
+ * A 32-bit accumulator divides the PHY clock down to the TDM bit clock, and a
  * counter on that clock produces the 8 kHz frame sync. Both go out on the TDM
  * pins, where telephony chips need them even for register-level setup.
  *

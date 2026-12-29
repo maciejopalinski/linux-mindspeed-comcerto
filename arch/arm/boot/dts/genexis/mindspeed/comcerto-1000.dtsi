@@ -36,10 +36,17 @@
 		clock-frequency = <165000000>;
 	};
 
+	/* PHY PLL, also the source of the TDM bit clock */
+	phy_clk: phy-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <250000000>;
+	};
+
 	/* Bit clock and frame sync on the TDM pins. */
 	tdmclk: tdm-clock {
 		compatible = "mindspeed,comcerto1000-tdm-clock";
-		clocks = <&periph_clk>;
+		clocks = <&phy_clk>;
 		#clock-cells = <0>;
 		mindspeed,clock-syscon = <&clkctrl>;
 		mindspeed,gpio-syscon = <&gpio0>;

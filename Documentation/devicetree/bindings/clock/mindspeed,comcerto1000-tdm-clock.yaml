@@ -8,7 +8,7 @@ title: Mindspeed Comcerto 1000 TDM bus clock
 
 description:
   Bit clock and 8 kHz frame sync that the SoC drives on its TDM pins, derived
-  from the AHB clock.
+  from the PHY clock (250 MHz), not from the AHB clock.
 
 maintainers:
   - devicetree@vger.kernel.org
@@ -44,7 +44,7 @@ examples:
   - |
     tdm-clock {
         compatible = "mindspeed,comcerto1000-tdm-clock";
-        clocks = <&periph_clk>;
+        clocks = <&phy_clk>;
         #clock-cells = <0>;
         mindspeed,clock-syscon = <&clkctrl>;
         mindspeed,gpio-syscon = <&gpio0>;
