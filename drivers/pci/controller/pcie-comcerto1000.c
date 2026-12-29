@@ -102,7 +102,6 @@ struct c1000_pcie {
 	struct regmap *gpio_map;
 	struct regmap *phy_map;
 	struct resource mem;
-	struct resource busn;
 	spinlock_t config_lock;
 	u32 port;
 	u32 bus_start;
@@ -418,14 +417,6 @@ static int c1000_pcie_probe(struct platform_device *pdev)
 	pcie->mem.end = pcie->mem.start + C1000_PCIE_MEM_SIZE - 1;
 	pcie->mem.flags = IORESOURCE_MEM;
 	pcie->mem.name = dev_name(dev);
-	/* The platform already reserves this aperture in iomem_resource. */
-
-	pcie->busn.start = pcie->bus_start;
-	pcie->busn.end = pcie->bus_end;
-	pcie->busn.flags = IORESOURCE_BUS;
-	pcie->busn.name = dev_name(dev);
-	pci_add_resource(&bridge->windows, &pcie->mem);
-	pci_add_resource(&bridge->windows, &pcie->busn);
 
 	ret = c1000_pcie_clock_init(pcie);
 	if (ret)
