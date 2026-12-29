@@ -25,7 +25,7 @@ static void __init comcerto_map_io(void)
 #endif
 
 static const char *const comcerto_dt_compat[] = {
-	"mindspeed,comcerto-1000",
+	"mindspeed,comcerto1000",
 	NULL,
 };
 
