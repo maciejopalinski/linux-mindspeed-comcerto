@@ -583,6 +583,19 @@ config TC9564_PCI
 	  quirk causes the ranges property in the endpoint's devicetree
 	  node to be updated dynamically.
 
+config SI3226X
+	tristate "Silicon Labs Si3226x telephone line interface"
+	depends on SPI
+	depends on GPIOLIB || COMPILE_TEST
+	select BITREVERSE
+	help
+	  Say Y here to include support for the control interface of the
+	  Silicon Labs Si3226x dual-channel ProSLIC. It only resets and
+	  identifies the chip so far; the phone lines stay off.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called si3226x.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
