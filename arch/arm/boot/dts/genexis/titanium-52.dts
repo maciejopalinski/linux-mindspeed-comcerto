@@ -63,6 +63,10 @@
 	status = "okay";
 };
 
+&usb0 {
+	status = "okay";
+};
+
 /* GEMAC0 is the DSA master feeding the AR8328 switch. */
 &gemac0 {
 	phy-mode = "rgmii-id";			// <<< VERIFY rgmii vs rgmii-id
