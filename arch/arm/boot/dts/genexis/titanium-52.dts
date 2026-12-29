@@ -73,9 +73,13 @@
 
 /* Keep port 1 disabled until its initialization hang is understood. */
 
-/* GEMAC0 is the DSA master feeding the AR8328 switch. */
+/* Test the stock firmware's active GEMAC1/eth2 receive path as DSA master. */
 &gemac0 {
-	phy-mode = "rgmii-id";			// <<< VERIFY rgmii vs rgmii-id
+	status = "disabled";
+};
+
+&gemac1 {
+	phy-mode = "rgmii-id";
 	status = "okay";
 };
 
@@ -105,16 +109,14 @@
 			 * PAD6_CTRL has no RGMII_EN). */
 			cpu_port: port@0 {
 				reg = <0>;
-				ethernet = <&gemac0>;
+				ethernet = <&gemac1>;
 				phy-mode = "rgmii-id";
-				/* Stock firmware programs PAD0_CTRL = 0x07a80000:
-				 * RX and TX clock-delay select both = 2. qca8k's
-				 * rgmii-id defaults are RX sel 1 / TX sel 2, which left
-				 * the gemac sampling RXD on the wrong phase (RX IRQ
-				 * stuck at 0). qca8k does ps/1000 -> sel, so 2000 ps
-				 * gives sel 2 on both, matching the working config. */
+				/* Match the stock firmware's PAD0_CTRL = 0x07a80000:
+				 * 2 ns delays on both directions and the RX falling-edge
+				 * phase bit. */
 				rx-internal-delay-ps = <2000>;
 				tx-internal-delay-ps = <2000>;
+				qca,rgmii-rxclk-falling-edge;
 				fixed-link {
 					speed = <1000>;
 					full-duplex;

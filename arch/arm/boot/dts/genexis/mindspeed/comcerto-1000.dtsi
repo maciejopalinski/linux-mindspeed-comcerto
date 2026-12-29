@@ -159,8 +159,8 @@
 			interrupt-names = "rx", "gem";
 			/* rx  = ADM batch/RX-coalescing interrupt (IRQ_EMAC0_BATCH = 23)
 			 * gem = MAC error interrupt (IRQ_EMAC0 = 6)
-			 * Confirmed from the vendor SoC irqs.h; 53 was IRQ_CSPVED0RX
-			 * (a voice-engine line) and never fired, so RX never delivered. */
+			 * The stock firmware's IRQs 53/55 are FPP virtual RX sources,
+			 * not substitutes for these physical batch interrupts. */
 			interrupts = <23>, <6>;
 			status = "disabled";
 		};
@@ -175,22 +175,23 @@
 			#size-cells = <0>;
 		};
 
-		/*
-		 * Keep disabled until a board provides a named "rx" interrupt
-		 * and verified, dedicated 0x3000-byte ARAM ring resource.
-		 */
 		gemac1: ethernet@10190000 {
 			compatible = "mindspeed,comcerto1000-gemac";
-			reg = <0x10190000 0x10000>;
-			interrupts = <7>;		/* IRQ_EMAC1 */
+			/* Vendor GEMAC1 descriptor allocation: ARAM + 0xa000..0xdfff. */
+			reg = <0x10190000 0x10000>,
+			      <0x0a00a000 0x00004000>;
+			interrupt-names = "rx", "gem";
+			/* IRQ_EMAC1_BATCH = 24, IRQ_EMAC1 = 7. */
+			interrupts = <24>, <7>;
 			status = "disabled";
+		};
 
-			mdio1: mdio@1019e000 {
-				compatible = "mindspeed,comcerto1000-mdio";
-				reg = <0x1019e000 0x400>;
-				#address-cells = <1>;
-				#size-cells = <0>;
-			};
+		mdio1: mdio@1019e000 {
+			compatible = "mindspeed,comcerto1000-mdio";
+			reg = <0x1019e000 0x400>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
 		};
 
 		usb0: usb@0f000000 {
