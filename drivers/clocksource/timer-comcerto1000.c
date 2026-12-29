@@ -152,9 +152,9 @@ static int __init c1k_timer_init(struct device_node *node)
 		tmr_rate = 187500000;		/* AHB clock default */
 	}
 
-	/* mask all timer IRQs, clear status */
-	writel_relaxed(0, base + TIMER_IRQ_MASK);
-	writel_relaxed(0xff, base + TIMER_STATUS);
+	/* Timer 0 belongs to the MSP; initialize only Linux's timer 1. */
+	t1_irq_enable(false);
+	writel_relaxed(T1_BIT, base + TIMER_STATUS);
 
 	irq = irq_of_parse_and_map(node, 0);	/* IRQ_TIMER1 = hwirq 30 */
 	if (!irq)
