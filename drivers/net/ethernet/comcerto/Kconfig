@@ -1,0 +1,3 @@
+config COMCERTO1000_GEMAC
+	tristate "Mindspeed Comcerto 1000 GEMAC"
+	depends on OF && NETDEVICES
