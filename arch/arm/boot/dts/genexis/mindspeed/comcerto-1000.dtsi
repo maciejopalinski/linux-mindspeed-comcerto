@@ -58,6 +58,14 @@
 			clocks = <&periph_clk>;
 		};
 
+		/* The last registers of the timer block. The timer driver only
+		 * touches them to restart the board. */
+		watchdog@100500d0 {
+			compatible = "mindspeed,comcerto1000-wdt";
+			reg = <0x100500d0 0xc>;
+			clocks = <&periph_clk>;
+		};
+
 		uart0: serial@10090000 {
 			compatible = "ns16550a";
 			reg = <0x10090000 0x20>;

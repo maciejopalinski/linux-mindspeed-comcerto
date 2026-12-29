@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/watchdog/mindspeed,comcerto1000-wdt.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Mindspeed Comcerto 1000 watchdog
+
+description:
+  An up-counter at the end of the timer block that resets the SoC when it
+  reaches its bound.
+
+maintainers:
+  - devicetree@vger.kernel.org
+
+allOf:
+  - $ref: watchdog.yaml#
+
+properties:
+  compatible:
+    const: mindspeed,comcerto1000-wdt
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - clocks
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    watchdog@100500d0 {
+        compatible = "mindspeed,comcerto1000-wdt";
+        reg = <0x100500d0 0xc>;
+        clocks = <&periph_clk>;
+        timeout-sec = <20>;
+    };

@@ -35,6 +35,10 @@ CONFIG_INPUT_EVDEV=y
 CONFIG_INPUT_KEYBOARD=y
 CONFIG_KEYBOARD_GPIO_POLLED=y
 
+## --- watchdog (needs a userspace daemon to feed it) ---
+CONFIG_WATCHDOG=y
+CONFIG_COMCERTO1000_WATCHDOG=y
+
 ## --- boot protocol: appended DTB (U-Boot here has no bootz/fdt) ---
 CONFIG_ARM_APPENDED_DTB=y
 CONFIG_ARM_ATAG_DTB_COMPAT=y

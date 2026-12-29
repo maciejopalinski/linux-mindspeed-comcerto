@@ -887,6 +887,19 @@ config RETU_WATCHDOG
 	  To compile this driver as a module, choose M here: the
 	  module will be called retu_wdt.
 
+config COMCERTO1000_WATCHDOG
+	tristate "Mindspeed Comcerto 1000 watchdog"
+	depends on ARCH_COMCERTO || COMPILE_TEST
+	depends on HAS_IOMEM && COMMON_CLK
+	select WATCHDOG_CORE
+	help
+	  Say Y here to include support for the watchdog in the timer block
+	  of the Mindspeed Comcerto 1000 SoC. It resets the SoC if it is not
+	  pinged in time.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called comcerto1000_wdt.
+
 config MOXART_WDT
 	tristate "MOXART watchdog"
 	depends on ARCH_MOXART || COMPILE_TEST
