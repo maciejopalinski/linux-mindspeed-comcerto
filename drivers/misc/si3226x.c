@@ -57,13 +57,18 @@
 #define SI3226X_PCLK_HZ		2048000
 
 #define SI3226X_PCMMODE		11	/* first of the PCM registers, 11-15 */
+#define SI3226X_PCMMODE_ENABLE	BIT(4)
 #define SI3226X_CALR0		26	/* calibration, 26-29 */
 #define SI3226X_CALR3_START	BIT(7)	/* clears when done */
 #define SI3226X_LINEFEED	30	/* requested state in 2-0, actual in 6-4 */
 #define SI3226X_LINEFEED_OPEN	0
 #define SI3226X_LINEFEED_ACTIVE	1
+#define SI3226X_LINEFEED_ONHOOK_TX 2	/* audio also while on-hook */
 #define SI3226X_LCRRTP		34
 #define SI3226X_LCRRTP_OFFHOOK	BIT(1)
+#define SI3226X_LOOPBACK	43
+#define SI3226X_LOOPBACK_A	BIT(0)	/* the two modes the stock driver has */
+#define SI3226X_LOOPBACK_B	BIT(4)
 #define SI3226X_ENHANCE		47
 #define SI3226X_JMPEN		81	/* patch enable */
 #define SI3226X_JMP_LO		82	/* patch entry points, 8 x 16 bits */
@@ -142,6 +147,7 @@ struct si3226x {
 	unsigned int num_line_settings;
 	bool ready;			/* patch and settings loaded */
 	bool powered;
+	bool onhook_audio;
 	bool offhook[SI3226X_CHANNELS];
 	u8 buf[3] ____cacheline_aligned;
 };
@@ -569,6 +575,17 @@ static int si3226x_check_unpowered(struct si3226x *slic, unsigned int chan,
 	return 0;
 }
 
+/* Send and receive audio in the channel's slot, also while the line is off. */
+static int si3226x_pcm_on(struct si3226x *slic, unsigned int chan)
+{
+	int ret;
+	u8 val;
+
+	ret = si3226x_read(slic, chan, SI3226X_PCMMODE, &val);
+	return ret ?: si3226x_write(slic, chan, SI3226X_PCMMODE,
+				    val | SI3226X_PCMMODE_ENABLE);
+}
+
 static int si3226x_setup(struct si3226x *slic)
 {
 	struct device *dev = &slic->spi->dev;
@@ -616,6 +633,8 @@ static int si3226x_setup(struct si3226x *slic)
 		if (!ret)
 			ret = si3226x_check_unpowered(slic, chan, pd_dcdc,
 						      le32_to_cpu(fw.hdr->patch_id));
+		if (!ret)
+			ret = si3226x_pcm_on(slic, chan);
 		err = si3226x_unlock(slic, chan, false);
 		ret = ret ?: err;
 		if (ret)
@@ -768,6 +787,12 @@ static int si3226x_power_off(struct si3226x *slic)
 	return 0;
 }
 
+static u8 si3226x_linefeed(const struct si3226x *slic)
+{
+	return slic->onhook_audio ? SI3226X_LINEFEED_ONHOOK_TX :
+				    SI3226X_LINEFEED_ACTIVE;
+}
+
 static int si3226x_power_on(struct si3226x *slic)
 {
 	unsigned int chan;
@@ -826,7 +851,7 @@ static int si3226x_power_on(struct si3226x *slic)
 
 	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++)
 		ret = si3226x_write(slic, chan, SI3226X_LINEFEED,
-				    SI3226X_LINEFEED_ACTIVE);
+				    si3226x_linefeed(slic));
 	if (ret) {
 		dev_err(&slic->spi->dev, "power-on failed: %d\n", ret);
 		si3226x_power_off(slic);
@@ -939,11 +964,93 @@ static ssize_t offhook1_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(offhook1);
 
+/* For testing the audio path: the chip returns the audio it receives. */
+static ssize_t loopback_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct si3226x *slic = dev_get_drvdata(dev);
+	int ret;
+	u8 val;
+
+	guard(mutex)(&slic->lock);
+	ret = si3226x_read(slic, 0, SI3226X_LOOPBACK, &val);
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "%d\n", val & SI3226X_LOOPBACK_A ? 1 :
+				       val & SI3226X_LOOPBACK_B ? 2 : 0);
+}
+
+static ssize_t loopback_store(struct device *dev,
+			      struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	static const u8 modes[] = { 0, SI3226X_LOOPBACK_A, SI3226X_LOOPBACK_B };
+	struct si3226x *slic = dev_get_drvdata(dev);
+	unsigned int chan, mode;
+	int ret;
+	u8 val;
+
+	ret = kstrtouint(buf, 0, &mode);
+	if (ret)
+		return ret;
+	if (mode >= ARRAY_SIZE(modes))
+		return -EINVAL;
+
+	guard(mutex)(&slic->lock);
+	if (!slic->ready)
+		return -ENODEV;
+	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++) {
+		ret = si3226x_read(slic, chan, SI3226X_LOOPBACK, &val);
+		val &= ~(SI3226X_LOOPBACK_A | SI3226X_LOOPBACK_B);
+		if (!ret)
+			ret = si3226x_write(slic, chan, SI3226X_LOOPBACK,
+					    val | modes[mode]);
+	}
+	return ret ?: count;
+}
+static DEVICE_ATTR_RW(loopback);
+
+/* The chip cuts the audio of an on-hook line unless told otherwise. */
+static ssize_t onhook_audio_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct si3226x *slic = dev_get_drvdata(dev);
+
+	guard(mutex)(&slic->lock);
+	return sysfs_emit(buf, "%d\n", slic->onhook_audio);
+}
+
+static ssize_t onhook_audio_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct si3226x *slic = dev_get_drvdata(dev);
+	unsigned int chan;
+	bool on;
+	int ret;
+
+	ret = kstrtobool(buf, &on);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&slic->lock);
+	slic->onhook_audio = on;
+	if (!slic->powered)
+		return count;
+	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++)
+		ret = si3226x_write(slic, chan, SI3226X_LINEFEED,
+				    si3226x_linefeed(slic));
+	return ret ?: count;
+}
+static DEVICE_ATTR_RW(onhook_audio);
+
 static struct attribute *si3226x_attrs[] = {
 	&dev_attr_line_power.attr,
 	&dev_attr_line_voltage.attr,
 	&dev_attr_offhook0.attr,
 	&dev_attr_offhook1.attr,
+	&dev_attr_loopback.attr,
+	&dev_attr_onhook_audio.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(si3226x);
