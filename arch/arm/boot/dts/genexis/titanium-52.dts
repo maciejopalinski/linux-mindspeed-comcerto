@@ -78,22 +78,27 @@
 			gpios = <&gpio0 7 GPIO_ACTIVE_HIGH>;
 		};
 	};
+
+	/*
+	 * Cable TV receiver in the Hybrid Element, off until switched on through
+	 * the "state" file of the catv device. The pin floats high, so leaving
+	 * it alone turns the receiver on.
+	 */
+	catv_enable: regulator-catv {
+		compatible = "regulator-fixed";
+		regulator-name = "catv_enable";
+		gpio = <&gpio0 23 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	catv {
+		compatible = "regulator-output";
+		vout-supply = <&catv_enable>;
+	};
 };
 
 &gpio0 {
 	status = "okay";
-
-	/*
-	 * Power for the cable TV receiver. The pin floats high, so leaving it
-	 * alone turns the receiver on. The stock firmware keeps it off unless
-	 * cable TV is configured.
-	 */
-	catv-enable-hog {
-		gpio-hog;
-		gpios = <23 GPIO_ACTIVE_HIGH>;
-		output-low;
-		line-name = "catv_enable";
-	};
 };
 
 &msp {

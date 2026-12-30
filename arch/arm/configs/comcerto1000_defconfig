@@ -184,6 +184,11 @@ CONFIG_JFFS2_FS_WRITEBUFFER=y		# auto, harmless on NOR
 CONFIG_JFFS2_ZLIB=y
 CONFIG_JFFS2_RTIME=y
 
+## On/off control for the cable TV receiver. Without it the receiver stays on.
+CONFIG_REGULATOR=y
+CONFIG_REGULATOR_FIXED_VOLTAGE=y
+CONFIG_REGULATOR_USERSPACE_CONSUMER=y
+
 ## --- keep early debug on while bringing up (tiny, worth it) ---
 CONFIG_DEBUG_LL=y
 CONFIG_DEBUG_LL_UART_8250=y
