@@ -4,8 +4,8 @@
  *
  * Take the chip out of reset, check that both channels answer, then load the
  * chip patch and the board's line settings from a firmware file. The lines stay
- * unpowered until line_power is written: that starts the converter (about 60 V,
- * made by channel 1 for both lines), calibrates and activates the lines.
+ * unpowered until line_power is written: that starts the supplies of both lines
+ * through channel 1 (about 60 V each), calibrates and activates the lines.
  *
  * Register access is a control byte, the register number and the data byte,
  * with chip select released after every byte. The chip's RAM (coefficients,
@@ -13,6 +13,7 @@
  * access while PCLK and FSYNC are running.
  */
 
+#include <linux/bitfield.h>
 #include <linux/bitrev.h>
 #include <linux/bits.h>
 #include <linux/clk.h>
@@ -64,6 +65,8 @@
 #define SI3226X_LINEFEED_OPEN	0
 #define SI3226X_LINEFEED_ACTIVE	1
 #define SI3226X_LINEFEED_ONHOOK_TX 2	/* audio also while on-hook */
+#define SI3226X_LINEFEED_RINGING 4
+#define SI3226X_LINEFEED_ACTUAL	GENMASK(6, 4)
 #define SI3226X_LCRRTP		34
 #define SI3226X_LCRRTP_OFFHOOK	BIT(1)
 #define SI3226X_LOOPBACK	43
@@ -75,10 +78,15 @@
 #define SI3226X_USERMODE	126	/* bit 0: protected locations unlocked */
 
 #define SI3226X_RAM_VBAT	3	/* measured line voltage */
+#define SI3226X_RAM_VTR		11	/* measured between the two wires */
 #define SI3226X_VBAT_PER_MV	1074
 #define SI3226X_VBAT_SHORT_MV	30000	/* less than this after 500 ms: short */
 #define SI3226X_VBAT_MIN_MV	54000
 #define SI3226X_VBAT_MAX_MV	66000
+/* While ringing the supply follows the wave, 23 to 81 V with these settings. */
+#define SI3226X_VBAT_RING_MAX_MV 95000
+#define SI3226X_VBAT_RING_MIN_MV 15000
+#define SI3226X_VBAT_RING_LOW_MS 80	/* below SHORT_MV for two waves */
 #define SI3226X_VBAT_OFF_MV	10000	/* uncalibrated, so allow some offset */
 #define SI3226X_RAM_PATCHID	448
 #define SI3226X_RAM_PATCH_ADDR	1358	/* patch word number << 19 */
@@ -95,6 +103,9 @@
 
 #define SI3226X_CONVERTER_CHAN	1
 #define SI3226X_POLL_MS		50
+#define SI3226X_RING_SAMPLES	16	/* per poll, about 10 ms */
+#define SI3226X_RING_MAX_MS	2500
+#define SI3226X_RING_SETTLE_MS	2000	/* for the supply to fall back */
 
 #define SI3226X_REV_C		3
 #define SI3226X_FIRMWARE	"silabs/si3226x-revc.bin"
@@ -149,6 +160,13 @@ struct si3226x {
 	bool powered;
 	bool onhook_audio;
 	bool offhook[SI3226X_CHANNELS];
+	int ring_chan;			/* channel that is ringing, or -1 */
+	unsigned long ring_start;
+	unsigned long ring_end;
+	unsigned long settle_end;
+	unsigned long supply_ok[SI3226X_CHANNELS]; /* last time it was not low */
+	bool settling;
+	int ring_min, ring_max, ring_vbat;	/* mV, seen while ringing */
 	u8 buf[3] ____cacheline_aligned;
 };
 
@@ -538,14 +556,20 @@ static int si3226x_parse_fw(const struct firmware *file, struct si3226x_fw *fw)
 	return 0;
 }
 
-static int si3226x_read_vbat(struct si3226x *slic, unsigned int chan, int *mv)
+static int si3226x_read_mv(struct si3226x *slic, unsigned int chan, u16 addr,
+			   int *mv)
 {
-	u32 raw;
+	u32 raw = 0;
 	int ret;
 
-	ret = si3226x_ram_read(slic, chan, SI3226X_RAM_VBAT, &raw);
+	ret = si3226x_ram_read(slic, chan, addr, &raw);
 	*mv = sign_extend32(raw, 28) / SI3226X_VBAT_PER_MV;
 	return ret;
+}
+
+static int si3226x_read_vbat(struct si3226x *slic, unsigned int chan, int *mv)
+{
+	return si3226x_read_mv(slic, chan, SI3226X_RAM_VBAT, mv);
 }
 
 static int si3226x_check_unpowered(struct si3226x *slic, unsigned int chan,
@@ -754,6 +778,8 @@ static int si3226x_power_off(struct si3226x *slic)
 	u32 val = 0;
 
 	slic->powered = false;
+	slic->ring_chan = -1;
+	slic->settling = false;
 
 	/* Go on after an error, the converter is what matters. */
 	for (chan = 0; chan < SI3226X_CHANNELS; chan++) {
@@ -782,8 +808,11 @@ static int si3226x_power_off(struct si3226x *slic)
 	}
 
 	msleep(100);
-	si3226x_read_vbat(slic, conv, &mv);
-	dev_info(&slic->spi->dev, "lines off (%d mV)\n", mv);
+	for (chan = 0; chan < SI3226X_CHANNELS; chan++) {
+		si3226x_read_vbat(slic, chan, &mv);
+		dev_info(&slic->spi->dev, "channel %u: line off (%d mV)\n",
+			 chan, mv);
+	}
 	return 0;
 }
 
@@ -858,28 +887,105 @@ static int si3226x_power_on(struct si3226x *slic)
 		return ret;
 	}
 
+	for (chan = 0; chan < SI3226X_CHANNELS; chan++)
+		slic->supply_ok[chan] = jiffies;
 	slic->powered = true;
 	schedule_delayed_work(&slic->poll, msecs_to_jiffies(SI3226X_POLL_MS));
 	return 0;
 }
 
-/* Watch the line voltage and the hook state while the lines are powered. */
+/* Each line has its own supply. It is only allowed to move while ringing. */
+static int si3226x_check_supply(struct si3226x *slic, unsigned int chan, int *mv)
+{
+	bool ring = slic->ring_chan >= 0 || slic->settling;
+	unsigned long low_end;
+	int ret;
+
+	ret = si3226x_read_vbat(slic, chan, mv);
+	if (ret)
+		return ret;
+	if (*mv > (ring ? SI3226X_VBAT_RING_MAX_MV : SI3226X_VBAT_MAX_MV))
+		return -ERANGE;
+	if (*mv >= SI3226X_VBAT_SHORT_MV) {
+		slic->supply_ok[chan] = jiffies;
+		return 0;
+	}
+	low_end = slic->supply_ok[chan] + msecs_to_jiffies(SI3226X_VBAT_RING_LOW_MS);
+	if (ring && *mv >= SI3226X_VBAT_RING_MIN_MV && time_before(jiffies, low_end))
+		return 0;
+	return -ERANGE;
+}
+
+/*
+ * One step of a ring: measure the wave, and stop when the time is up or the
+ * chip has seen the handset being lifted. In that case it leaves the ringing
+ * state by itself.
+ */
+static int si3226x_ring_poll(struct si3226x *slic, int *vbat)
+{
+	unsigned int chan = slic->ring_chan;
+	bool lifted, done;
+	int i, ret, mv;
+	u8 val;
+
+	for (i = 0; i < SI3226X_RING_SAMPLES; i++) {
+		ret = si3226x_check_supply(slic, chan, vbat);
+		if (!ret)
+			ret = si3226x_read_mv(slic, chan, SI3226X_RAM_VTR, &mv);
+		if (ret)
+			return ret;
+		slic->ring_min = min(slic->ring_min, mv);
+		slic->ring_max = max(slic->ring_max, mv);
+		slic->ring_vbat = max(slic->ring_vbat, *vbat);
+	}
+
+	ret = si3226x_read(slic, chan, SI3226X_LINEFEED, &val);
+	if (ret)
+		return ret;
+	done = time_after_eq(jiffies, slic->ring_end);
+	lifted = FIELD_GET(SI3226X_LINEFEED_ACTUAL, val) != SI3226X_LINEFEED_RINGING &&
+		 time_after(jiffies, slic->ring_start + msecs_to_jiffies(100));
+	if (!done && !lifted)
+		return 0;
+
+	ret = si3226x_write(slic, chan, SI3226X_LINEFEED, si3226x_linefeed(slic));
+	slic->ring_chan = -1;
+	slic->settling = true;
+	slic->settle_end = jiffies + msecs_to_jiffies(SI3226X_RING_SETTLE_MS);
+	dev_info(&slic->spi->dev,
+		 "channel %u: rang for %u ms, %d to %d mV, supply up to %d mV%s\n",
+		 chan, jiffies_to_msecs(jiffies - slic->ring_start),
+		 slic->ring_min, slic->ring_max, slic->ring_vbat,
+		 lifted ? ", answered" : "");
+	return ret;
+}
+
+/* Watch the supplies and the hook state while the lines are powered. */
 static void si3226x_poll(struct work_struct *work)
 {
 	struct si3226x *slic = container_of(work, struct si3226x, poll.work);
 	static const char * const names[] = { "offhook0", "offhook1" };
 	struct device *dev = &slic->spi->dev;
+	bool calm = true;
 	unsigned int chan;
-	int ret, mv = 0;
+	int ret = 0, mv = 0;
 	u8 val;
 
 	guard(mutex)(&slic->lock);
 	if (!slic->powered)
 		return;
 
-	ret = si3226x_read_vbat(slic, SI3226X_CONVERTER_CHAN, &mv);
+	if (slic->ring_chan >= 0)
+		ret = si3226x_ring_poll(slic, &mv);
+
 	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++) {
 		bool offhook;
+
+		ret = si3226x_check_supply(slic, chan, &mv);
+		if (mv > SI3226X_VBAT_MAX_MV || mv < SI3226X_VBAT_SHORT_MV)
+			calm = false;
+		if (ret || chan == slic->ring_chan)
+			continue;
 
 		ret = si3226x_read(slic, chan, SI3226X_LCRRTP, &val);
 		offhook = val & SI3226X_LCRRTP_OFFHOOK;
@@ -891,15 +997,18 @@ static void si3226x_poll(struct work_struct *work)
 		sysfs_notify(&dev->kobj, NULL, names[chan]);
 	}
 
-	if (ret || mv < SI3226X_VBAT_SHORT_MV || mv > SI3226X_VBAT_MAX_MV) {
+	if (ret) {
 		dev_err(dev, "line fault (%d mV, error %d), turning off\n",
 			mv, ret);
 		si3226x_power_off(slic);
 		sysfs_notify(&dev->kobj, NULL, "line_power");
 		return;
 	}
+	if (slic->settling && (calm || time_after(jiffies, slic->settle_end)))
+		slic->settling = false;
 
-	schedule_delayed_work(&slic->poll, msecs_to_jiffies(SI3226X_POLL_MS));
+	schedule_delayed_work(&slic->poll, slic->ring_chan >= 0 ? 1 :
+			      msecs_to_jiffies(SI3226X_POLL_MS));
 }
 
 static ssize_t line_power_show(struct device *dev,
@@ -1037,12 +1146,73 @@ static ssize_t onhook_audio_store(struct device *dev,
 	slic->onhook_audio = on;
 	if (!slic->powered)
 		return count;
-	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++)
-		ret = si3226x_write(slic, chan, SI3226X_LINEFEED,
-				    si3226x_linefeed(slic));
+	for (chan = 0; !ret && chan < SI3226X_CHANNELS; chan++) {
+		if (chan != slic->ring_chan)
+			ret = si3226x_write(slic, chan, SI3226X_LINEFEED,
+					    si3226x_linefeed(slic));
+	}
 	return ret ?: count;
 }
 static DEVICE_ATTR_RW(onhook_audio);
+
+/*
+ * Ring a phone for the given number of milliseconds. The driver ends it, so
+ * that high voltage is not left on the line if the caller dies. Only one line
+ * at a time, to keep the load on the board's 12 V supply low.
+ */
+static ssize_t si3226x_ring(struct device *dev, unsigned int chan,
+			    const char *buf, size_t count)
+{
+	struct si3226x *slic = dev_get_drvdata(dev);
+	unsigned int ms;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &ms);
+	if (ret)
+		return ret;
+	if (ms > SI3226X_RING_MAX_MS)
+		return -EINVAL;
+
+	guard(mutex)(&slic->lock);
+	if (!slic->powered)
+		return -ENOTCONN;
+	if (!ms) {
+		if (slic->ring_chan == chan)
+			slic->ring_end = jiffies;
+		return count;
+	}
+	if (slic->ring_chan >= 0 || slic->settling || slic->offhook[chan])
+		return -EBUSY;
+
+	slic->ring_min = INT_MAX;
+	slic->ring_max = INT_MIN;
+	slic->ring_vbat = 0;
+	slic->ring_start = jiffies;
+	slic->ring_end = jiffies + msecs_to_jiffies(ms);
+	slic->ring_chan = chan;
+	mod_delayed_work(system_percpu_wq, &slic->poll, 1);
+	ret = si3226x_write(slic, chan, SI3226X_LINEFEED,
+			    SI3226X_LINEFEED_RINGING);
+	if (ret) {
+		si3226x_power_off(slic);
+		return ret;
+	}
+	return count;
+}
+
+static ssize_t ring0_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	return si3226x_ring(dev, 0, buf, count);
+}
+static DEVICE_ATTR_WO(ring0);
+
+static ssize_t ring1_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	return si3226x_ring(dev, 1, buf, count);
+}
+static DEVICE_ATTR_WO(ring1);
 
 static struct attribute *si3226x_attrs[] = {
 	&dev_attr_line_power.attr,
@@ -1051,6 +1221,8 @@ static struct attribute *si3226x_attrs[] = {
 	&dev_attr_offhook1.attr,
 	&dev_attr_loopback.attr,
 	&dev_attr_onhook_audio.attr,
+	&dev_attr_ring0.attr,
+	&dev_attr_ring1.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(si3226x);
@@ -1069,6 +1241,7 @@ static int si3226x_probe(struct spi_device *spi)
 	slic->spi = spi;
 	spi_set_drvdata(spi, slic);
 	INIT_DELAYED_WORK(&slic->poll, si3226x_poll);
+	slic->ring_chan = -1;
 	ret = devm_mutex_init(dev, &slic->lock);
 	if (ret)
 		return ret;
