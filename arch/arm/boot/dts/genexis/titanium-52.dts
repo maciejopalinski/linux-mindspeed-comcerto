@@ -203,19 +203,25 @@
 			};
 
 			/* WAN: SerDes link to the Hybrid Element (e.g. a GPON
-			 * module) that the unit clicks onto. The bootloader sets
-			 * SGMII_EN in PORT6_PAD_CTRL and BASE-X mode in
-			 * SGMII_CTRL; there is no PHY on the MDIO bus.
+			 * module) that the unit clicks onto; there is no PHY on
+			 * the MDIO bus.
 			 *
-			 * Disabled: qca8k_port_enable() dereferences the port's
-			 * PHY unconditionally, so opening a port without one
-			 * crashes the kernel. */
+			 * The link is 1000BASE-X. At a fixed 1 Gb/s without
+			 * negotiation SGMII is the same on the wire, and qca8k
+			 * applies the delays below in that mode only. They are
+			 * needed for the CPU port: the RX delay enable bit in
+			 * PORT6_PAD_CTRL also acts on the RGMII link of port 0,
+			 * which receives only errors without it. */
 			port@6 {
 				reg = <6>;
 				label = "wan";
-				phy-mode = "1000base-x";
-				managed = "in-band-status";
-				status = "disabled";
+				phy-mode = "sgmii";
+				rx-internal-delay-ps = <2000>;
+				tx-internal-delay-ps = <1000>;
+				fixed-link {
+					speed = <1000>;
+					full-duplex;
+				};
 			};
 		};
 	};
@@ -232,8 +238,9 @@
 	pinctrl-names = "default";
 	status = "okay";
 
-	/* Silicon Labs Si32260/61 dual ProSLIC: control interface only, there
-	 * is no voice path yet. Bus settings as in the stock firmware. */
+	/* Silicon Labs Si32260/61 dual ProSLIC for the two phone sockets. Its
+	 * audio goes over the TDM bus to the voice firmware on the second ARM
+	 * core. Bus settings as in the stock firmware. */
 	slic@0 {
 		compatible = "silabs,si3226x";
 		reg = <0>;
